@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `xp.memory.DeviceCopies`: device copies of host arrays that rarely change (lookup tables,
+  mesh geometry), or of nested tuples of them, made once and again only when the host object is
+  replaced. For kernels that read host-built data on the device.
+- `xp.get_array_module(*arrays)` takes several arrays: CuPy's module if any of them is a CuPy
+  array, as `cupy.get_array_module`.
 - `xp.algorithms.hilbert_encode(*cells, levels=...)`: Hilbert keys of integer cells in 2D and
   3D (Skilling's construction, on NumPy or CuPy): consecutive keys are neighbouring cells,
   and the cells of every quadtree or octree node are a contiguous range.
