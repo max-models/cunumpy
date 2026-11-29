@@ -222,6 +222,34 @@ the kernel ran on another stream. The refresh blocks until the host data is
 ready. After CPU work changes the host buffer, call `mirror.to_device()` before
 resuming GPU work.
 
+## Host-built tables read on the device: `DeviceCopies`
+
+A library may build data on the host once and read it in kernels many times: the
+lookup tables and node maps of a mesh, index lists of a communication schedule.
+When the kernels run on the device, that data must be there too, but copying it at
+every call costs a transfer per call. `xp.memory.DeviceCopies` keeps one device copy
+per host array:
+
+```python
+class Mesh:
+    def __init__(self):
+        self._copies = xp.memory.DeviceCopies()
+
+    def locate(self, points):
+        tables = self._tables()  # NumPy arrays, rebuilt when the mesh changes
+        if xp.is_gpu(points):
+            tables = self._copies.get("tables", tables)
+        locate_kernel(points, *tables, ...)
+```
+
+`copies.get(key, host)` takes a NumPy array or a tuple of them (nested tuples too;
+numbers and other items are kept as they are) and returns CuPy copies in the same
+structure. It copies again only when `host` is a different object from the one the
+copy was made from, so an owner that rebuilds its tables (a new tuple) gets new
+copies without telling the cache. Do not change a copied host array in place:
+rebuild it. The copies are counted by `count_transfers()`; nothing is copied back
+(for that, see `DeviceMirror` above).
+
 ## Pinned memory
 
 Host-to-device copies from page-locked ("pinned") host memory are faster and

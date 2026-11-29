@@ -68,7 +68,7 @@ https://max-models.github.io/cunumpy/ and in `docs/` of the repository.
 | Task | Use |
 | --- | --- |
 | array math that should run on CPU or GPU | `xp.*` functions |
-| function receiving arrays from elsewhere | `array_xp = xp.get_array_module(a)`; `xp.assert_same_backend(a, b)` |
+| function receiving arrays from elsewhere | `array_xp = xp.get_array_module(a)` (several: `xp.get_array_module(a, b, c)`, CuPy if any is); `xp.assert_same_backend(a, b)` |
 | normalize inputs at an API boundary | `xp.to_cunumpy(a)` once |
 | hand data to SciPy/matplotlib/h5py | `xp.to_numpy(a)` |
 | call an existing NumPy-only kernel with GPU arrays (slow, correct) | `xp.kernels.PyccelKernel(fn, outputs=(...))` |
@@ -110,6 +110,7 @@ https://max-models.github.io/cunumpy/ and in `docs/` of the repository.
 | PETSc solve on device arrays without copies | `xp.petsc.petsc_vec(array)` (CUDA/HIP petsc4py for CuPy arrays); `xp.synchronize()` around PETSc calls |
 | reduction inside a CUDA kernel (energy, max velocity) | `<cunumpy/reduce.cuh>`: `cunumpy_block_sum_to(out, v)`, `cunumpy_block_min/max`, `cunumpy_warp_sum` |
 | kernel writes into a host buffer owned by another library | `xp.memory.DeviceMirror(host_array)` + `<cunumpy/atomic.cuh>` |
+| host-built tables (mesh geometry, index maps) read by device kernels, copied once | `copies = xp.memory.DeviceCopies()`; `copies.get(key, host_or_nested_tuple)` copies again only when the host object is replaced |
 | N-D indexing in CUDA, non-contiguous arrays | `Array1D<T>`..`Array16D<T>` params from `<cunumpy/array_view.cuh>` |
 | one MPI rank per GPU | `bind_local_device()` → `from mpi4py import MPI` → `require_cuda_aware_mpi()` → `synchronize_for_mpi(...)` before each call |
 | timing GPU code | `with xp.profiling.timed_region("name") as t:` → `t.elapsed` |
@@ -134,6 +135,7 @@ xp.numpy_backend, xp.cupy_backend    # bools for the active backend
 xp.cupy_available() -> bool          # CuPy importable and functional (cached)
 xp.get_array_backend(a) -> "numpy" | "cupy"   # where this array lives
 xp.get_array_module(a)               # array_api_compat module for a's backend
+xp.get_array_module(a, b, ...)       # cupy's if any argument is a CuPy array
 xp.is_cpu(a), xp.is_gpu(a)
 xp.same_backend(*arrays) -> bool
 xp.assert_same_backend(*arrays)      # TypeError if mixed
@@ -406,6 +408,15 @@ args = (CudaMarkerArguments if xp.is_gpu(markers) else MarkerArguments)(markers,
 A packed struct holds device
 addresses: re-pack after replacing an array (a `CudaStructArguments` does this
 itself at the next launch; make its fields properties to follow an owner's arrays).
+
+`DeviceCopies` (host data that rarely changes, read on the device; nothing is copied back):
+
+```python
+copies = xp.memory.DeviceCopies()
+tables = copies.get("locator", (corners, shapes, flat))  # CuPy copies, same structure
+copies.get("locator", same_tuple_object)  # the kept copies, no transfer
+copies.clear()
+```
 
 `DeviceMirror`:
 

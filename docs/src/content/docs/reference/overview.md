@@ -34,7 +34,7 @@ uses it, read [Why CuNumpy uses `array-api-compat`](/cunumpy/guides/array-api-co
 
 NumPy and CuPy are not interchangeable for every function or object. A
 function that needs to follow an input array's location should use
-`get_array_module(array)` instead of assuming the global backend matches it.
+`get_array_module(array)` (or several arrays: CuPy's module if any is a CuPy array) instead of assuming the global backend matches it.
 
 ## Module layout
 
@@ -57,7 +57,7 @@ The submodules are named so that they do not hide a NumPy name (`rng`, not
 | [`cunumpy.mpi`](/cunumpy/api/cunumpy/mpi/) | both | `mpi_buffer`, `MPIStaging`, CUDA-aware MPI detection, `synchronize_for_mpi`, and the MPI stand-ins of maybempi (`get_mpi`, `local_rank`, ...) |
 | [`cunumpy.profiling`](/cunumpy/api/cunumpy/profiling/) | both | `timed_region`, `nvtx_range`, `count_transfers`, `assert_no_transfers`, `TransferBudget` |
 | [`cunumpy.threads`](/cunumpy/api/cunumpy/threads/) | CPU | `configure_threads`, `blas_threads`, `limit_blas_threads`, `thread_report`: BLAS limited next to the OpenMP kernels, oversubscription warnings; `python -m cunumpy.threads` |
-| [`cunumpy.memory`](/cunumpy/api/cunumpy/memory/) | both | `HostStaging`, `HostCopy`, `DeviceMirror` |
+| [`cunumpy.memory`](/cunumpy/api/cunumpy/memory/) | both | `HostStaging`, `HostCopy`, `DeviceMirror`, `DeviceCopies` |
 | [`cunumpy.petsc`](/cunumpy/api/cunumpy/petsc/) | both | `petsc_vec` |
 | [`cunumpy.kernel_testing`](/cunumpy/api/cunumpy/kernel_testing/) | both | pytest helpers for host/CUDA kernel pairs (not imported by `import cunumpy`) |
 
