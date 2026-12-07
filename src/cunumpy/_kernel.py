@@ -499,7 +499,7 @@ class PyccelKernel:
         )
 
 
-HOST_IMPLEMENTATIONS = ("c", "pyccel", "numba", "numpy", "python")
+HOST_IMPLEMENTATIONS = ("cpp", "c", "pyccel", "numba", "numpy", "python")
 """The names of the host implementations a kernel can have, see
 :class:`~cunumpy.kernels.HostImplementations`.
 """
@@ -724,10 +724,10 @@ class HostImplementations:
     Each implementation is loaded on first use (a Pyccel build, an import); a
     failed load is remembered in `errors`. A call runs the implementation set
     with :func:`~cunumpy.kernels.set_host_kernel_implementation`, or else the
-    first available of ``"c"``, ``"pyccel"``, ``"numba"`` and ``"numpy"``, and as a
-    last resort ``"python"`` with a :class:`RuntimeWarning` (once). The C version
-    takes C-contiguous arrays only: a call with a strided NumPy array runs the next
-    available implementation instead. Built by
+    first available of ``"cpp"``, ``"c"``, ``"pyccel"``, ``"numba"`` and ``"numpy"``,
+    and as a last resort ``"python"`` with a :class:`RuntimeWarning` (once). The C++
+    and C versions take C-contiguous arrays only: a call with a strided NumPy array
+    runs the next available implementation instead. Built by
     :meth:`Kernel.from_folder <cunumpy.kernels.Kernel.from_folder>`.
 
     Parameters
@@ -891,7 +891,7 @@ class HostImplementations:
         if _KERNEL_IMPLEMENTATION is not None:
             return _KERNEL_IMPLEMENTATION
         if self._default is None:
-            for name in ("c", "pyccel", "numba", "numpy"):
+            for name in HOST_IMPLEMENTATIONS[:-1]:
                 if self.available(name):
                     self._default = name
                     break
@@ -927,7 +927,7 @@ class HostImplementations:
         return resolve_host(self.get(self.selected()))
 
     def _after_c(self) -> str:
-        """Return the implementation a call runs when the C version cannot take it."""
+        """Return the implementation a call runs when the C++ or C version cannot take it."""
         for name in ("pyccel", "numba", "numpy"):
             if name in self.names and self.available(name):
                 return name
@@ -935,8 +935,8 @@ class HostImplementations:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         name = self.selected()
-        if name == "c" and not _c_contiguous(args, kwargs):
-            # the C wrapper takes C-contiguous arrays only: a strided view (a column
+        if name in ("cpp", "c") and not _c_contiguous(args, kwargs):
+            # the generated wrapper takes C-contiguous arrays only: a strided view (a column
             # slice of the marker storage) goes to the next implementation instead
             name = self._after_c()
         return self.get(name)(*args, **kwargs)

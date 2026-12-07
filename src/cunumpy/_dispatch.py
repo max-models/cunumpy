@@ -110,6 +110,21 @@ def _pyccel_stub_parameters(function: Any) -> list[str] | None:
     return None
 
 
+def _compiled_loader(
+    compile_c: Callable[..., Callable[..., Any]],
+    source: Path,
+    name: str,
+    reference: Callable[[], Callable[..., Any]],
+    include_dirs: tuple[str | Path, ...],
+) -> Callable[[], Callable[..., Any]]:
+    """Return the loader of a C or C++ host kernel, compiled on first use."""
+
+    def load() -> Callable[..., Any]:
+        return compile_c(source, name, reference(), include_dirs)
+
+    return load
+
+
 def _import_loader(module: str, name: str) -> Callable[[], Callable[..., Any]]:
     """Return a loader of function `name` of `module` (imported on first use)."""
     return lambda: getattr(importlib.import_module(module), name)
@@ -339,9 +354,10 @@ class Kernel:
         """Build the kernel of one kernel folder.
 
         Each version of ``<name>`` in the folder is an implementation:
-        ``<name>_c.c`` gives ``"c"`` (compiled with `compile_c` on first use,
-        with the arguments of the Pyccel version, see
-        :class:`~cunumpy.kernels.CCache`), ``<name><host_suffix>.py`` gives
+        ``<name>_cpp.cpp`` gives ``"cpp"`` and ``<name>_c.c`` gives ``"c"``
+        (compiled with `compile_c` on first use, with the arguments of the
+        Pyccel version, see :class:`~cunumpy.kernels.CCache`),
+        ``<name><host_suffix>.py`` gives
         ``"pyccel"`` (compiled with `compile_host` on first use) and
         ``"python"`` (uncompiled),
         ``<name>_numba.py`` gives ``"numba"``, ``<name>_numpy.py`` gives
@@ -395,10 +411,10 @@ class Kernel:
             If it raises, the ``"pyccel"`` implementation is unavailable.
         compile_c : callable, optional
             ``compile_c(source, name, reference, include_dirs)`` returns the
-            compiled C kernel (:meth:`CCache.compile
-            <cunumpy.kernels.CCache.compile>`); without it ``<name>_c.c`` is
-            ignored. If it raises, the ``"c"`` implementation is unavailable and
-            a call runs the next one.
+            compiled C or C++ kernel (:meth:`CCache.compile
+            <cunumpy.kernels.CCache.compile>`); without it ``<name>_c.c`` and
+            ``<name>_cpp.cpp`` are ignored. If it raises, that implementation
+            (``"c"`` or ``"cpp"``) is unavailable and a call runs the next one.
         extra_implementations : mapping, optional
             Loaders of further host implementations by name, e.g.
             ``{"numpy": lambda: push_numpy}``.
@@ -480,14 +496,15 @@ class Kernel:
             "python": python,
             "pyccel": pyccel if compile_host is not None else python,
         }
-        c_source = folder / f"{name}_c.c"
-        if compile_c is not None and c_source.is_file():
-            c_include_dirs = tuple(include_dirs)
-
-            def c_kernel() -> Callable[..., Any]:
-                return compile_c(c_source, name, python(), c_include_dirs)
-
-            loaders["c"] = c_kernel
+        if compile_c is not None:
+            for implementation, file in (
+                ("cpp", f"{name}_cpp.cpp"),
+                ("c", f"{name}_c.c"),
+            ):
+                if (folder / file).is_file():
+                    loaders[implementation] = _compiled_loader(
+                        compile_c, folder / file, name, python, tuple(include_dirs)
+                    )
         for implementation in ("numba", "numpy"):
             if (folder / f"{name}_{implementation}.py").is_file():
                 loaders[implementation] = _import_loader(

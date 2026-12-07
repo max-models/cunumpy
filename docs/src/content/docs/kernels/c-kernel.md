@@ -1,6 +1,6 @@
 ---
-title: "C host kernels"
-description: "A <name>_c.c next to the Pyccel version, for loops the compiler must vectorise."
+title: "C and C++ host kernels"
+description: "A <name>_c.c or <name>_cpp.cpp next to the Pyccel version, for loops the compiler must vectorise."
 ---
 
 A kernel folder may hold a C version of its host kernel, `<name>_c.c`, next to
@@ -47,11 +47,34 @@ void axpy(double *x, const int64_t *x_shape, double *y, const int64_t *y_shape,
 }
 ```
 
+## C++
+
+A `<name>_cpp.cpp` is the C++ version: the same function and parameters,
+declared `extern "C"`, compiled as C++17. Inside it may use templates, classes
+and the standard library (`std::vector`, `<algorithm>`), e.g. for geometry
+code that sorts and searches rather than only loops.
+
+```cpp
+// my_sim/kernels/axpy/axpy_cpp.cpp, next to axpy_pyccel.py
+#include <cstdint>
+
+extern "C" void axpy(double *x, const int64_t *x_shape, double *y,
+                     const int64_t *y_shape, double a) {
+    (void)y_shape;
+    for (int64_t i = 0; i < x_shape[0]; ++i) y[i] += a * x[i];
+}
+```
+
+It gets the implementation `"cpp"`, which a call prefers to `"c"` and
+`"pyccel"`. The kernel is compiled with `CXX` (default `c++`), the generated
+wrapper with `CC`, and the two linked by `CXX`; both compilers are part of
+the build key.
+
 ## Building and dispatch
 
 `KernelPackage` passes its `c_cache` (a `CCache`) to `Kernel.from_folder` as
 `compile_c`, so a folder with `<name>_c.c` gets the implementation `"c"`, which a
-call prefers to `"pyccel"`. On first use the source is compiled, with a
+call prefers to `"pyccel"` (and `<name>_cpp.cpp` gets `"cpp"`, preferred to both). On first use the source is compiled, with a
 generated CPython wrapper, into one extension module and kept in the package's
 kernel cache under `c/`; a call then costs about as much as a Pyccel one
 (0.3 µs). If the build fails, or there is no compiler, `"c"` is unavailable

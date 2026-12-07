@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- C++ host kernels: a kernel folder may hold `<name>_cpp.cpp`, the C version's function declared
+  `extern "C"` and compiled as C++17 with `CXX` (templates and the standard library inside).
+  `CCache` builds it with the same generated wrapper; the implementation `"cpp"` comes before
+  `"c"` and `"pyccel"`, and a failed build falls back to them.
 - `xp.memory.DeviceCopies`: device copies of host arrays that rarely change (lookup tables,
   mesh geometry), or of nested tuples of them, made once and again only when the host object is
   replaced. For kernels that read host-built data on the device.
