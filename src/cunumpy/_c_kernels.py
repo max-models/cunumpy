@@ -1,4 +1,4 @@
-"""C host kernels: ``<name>_c.c`` compiled with the system compiler, called like Pyccel's.
+"""C and C++ host kernels: ``<name>_c.c`` or ``<name>_cpp.cpp`` compiled with the system compiler, called like Pyccel's.
 
 A kernel folder may hold a C version of its host kernel next to the Pyccel one,
 for loops that the compiler must vectorise (Pyccel's generated C reads arrays
@@ -18,7 +18,10 @@ Pyccel annotation      C parameters
 ``"bool[:]"``          ``bool *x, const int64_t *x_shape``
 =====================  =================================================
 
-Arrays must be C-contiguous; the function returns ``void``. A generated
+Arrays must be C-contiguous; the function returns ``void``. A C++ version
+(``<name>_cpp.cpp``, compiled as C++17 with ``CXX``) declares the function
+``extern "C"`` and may use templates, classes and the standard library inside.
+A generated
 wrapper (CPython fast-call, the buffer protocol, no NumPy headers) is compiled
 with the kernel into one extension module, so a call costs about as much as a
 Pyccel one. :class:`CCache` builds and caches the modules like
@@ -70,6 +73,12 @@ _FORMATS = {"f": "d", "i": "bhilqBHILQnN", "b": "?"}
 _ANNOTATION = re.compile(r"^\s*(\w+)\s*(?:\[\s*([:,\s]*)\])?\s*$")
 
 #: Default flags of the builds; ``<PREFIX>_C_FLAGS`` replaces them.
+#: Suffixes of C++ sources, compiled with ``CXX`` as :data:`CXX_STANDARD`.
+CXX_SUFFIXES = (".cpp", ".cc", ".cxx")
+
+#: The C++ standard of C++ kernels.
+CXX_STANDARD = "-std=c++17"
+
 DEFAULT_FLAGS = "-O3 -march=native"
 
 #: Format version of the generated wrapper; part of the build key.
@@ -296,6 +305,15 @@ def _included_sources(source: Path, include_dirs: Sequence[Path]) -> dict[str, s
     return found
 
 
+def _is_cxx(source: Path) -> bool:
+    """Whether ``source`` is C++ (by its suffix, :data:`CXX_SUFFIXES`)."""
+    return source.suffix in CXX_SUFFIXES
+
+
+def _language(source: Path) -> str:
+    return "C++" if _is_cxx(source) else "C"
+
+
 def _cpu_identity() -> str:
     """Return the model and instruction-set flags of this CPU (for ``-march=native`` builds)."""
     try:
@@ -341,8 +359,12 @@ class CCache:
         return f"{self.env_prefix}_C_FLAGS"
 
     def compiler(self) -> list[str]:
-        """Return the compiler command (``CC``, default ``cc``)."""
+        """Return the C compiler command (``CC``, default ``cc``)."""
         return shlex.split(os.environ.get("CC", "cc"))
+
+    def cxx_compiler(self) -> list[str]:
+        """Return the C++ compiler command (``CXX``, default ``c++``)."""
+        return shlex.split(os.environ.get("CXX", "c++"))
 
     def flags(self) -> list[str]:
         """Return the optimisation flags (``<PREFIX>_C_FLAGS`` or :data:`DEFAULT_FLAGS`) and OpenMP."""
@@ -364,18 +386,17 @@ class CCache:
         """Directory for builds when :meth:`cache_root` is not writable."""
         return Path(tempfile.gettempdir()) / f"{self.name}-kernels" / "c"
 
-    def _compiler_version(self) -> str:
+    @staticmethod
+    def _compiler_version(compiler: list[str]) -> str:
         try:
             result = subprocess.run(
-                [*self.compiler(), "--version"],
+                [*compiler, "--version"],
                 capture_output=True,
                 text=True,
                 check=False,
             )
         except OSError as error:
-            raise RuntimeError(
-                f"no C compiler ({' '.join(self.compiler())})"
-            ) from error
+            raise RuntimeError(f"no compiler {' '.join(compiler)!r}") from error
         return result.stdout.splitlines()[0] if result.stdout else ""
 
     def build_key(
@@ -384,13 +405,13 @@ class CCache:
         """Return a hash of what the build depends on.
 
         The sources (the kernel, the headers it includes, the wrapper), the
-        compiler and its flags, the Python version, and the CPU when the flags
-        tune for it.
+        compilers (also ``CXX`` for a C++ source) and their flags, the Python
+        version, and the CPU when the flags tune for it.
 
         Parameters
         ----------
         source : Path
-            The C source.
+            The C or C++ source.
         wrapper : str
             The generated wrapper source.
         include_dirs : sequence of Path
@@ -408,11 +429,18 @@ class CCache:
             wrapper,
             *sorted(_included_sources(source, include_dirs).values()),
             " ".join(self.compiler()),
-            self._compiler_version(),
+            self._compiler_version(self.compiler()),
             " ".join(flags),
             sys.version,
             sysconfig.get_config_var("EXT_SUFFIX") or "",
         ]
+        if _is_cxx(source):
+            compiler = self.cxx_compiler()
+            parts += [
+                CXX_STANDARD,
+                " ".join(compiler),
+                self._compiler_version(compiler),
+            ]
         if any("native" in flag for flag in flags):
             parts.append(_cpu_identity())
         return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:16]
@@ -435,25 +463,72 @@ class CCache:
             if sys.platform == "darwin"
             else ["-shared"]
         )
-        command = [
-            *self.compiler(),
-            *self.flags(),
-            "-fPIC",
-            *link,
+        includes = [
             f"-I{sysconfig.get_paths()['include']}",
             f"-I{source.parent}",
             *(f"-I{directory}" for directory in include_dirs),
-            str(source),
-            str(wrapper_path),
-            "-o",
-            str(build / f"{stem}{suffix}"),
         ]
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"building the C kernel {source.name} failed:\n{' '.join(command)}\n"
-                f"{result.stdout}{result.stderr}"
-            )
+        output = ["-o", str(build / f"{stem}{suffix}")]
+        if _is_cxx(source):
+            # the kernel as C++, the wrapper as C, linked by the C++ compiler
+            kernel_object = build / f"{stem}_kernel.o"
+            wrapper_object = build / f"{stem}_wrapper.o"
+            commands = [
+                [
+                    *self.cxx_compiler(),
+                    CXX_STANDARD,
+                    *self.flags(),
+                    "-fPIC",
+                    *includes,
+                    "-c",
+                    str(source),
+                    "-o",
+                    str(kernel_object),
+                ],
+                [
+                    *self.compiler(),
+                    *self.flags(),
+                    "-fPIC",
+                    *includes,
+                    "-c",
+                    str(wrapper_path),
+                    "-o",
+                    str(wrapper_object),
+                ],
+                [
+                    *self.cxx_compiler(),
+                    *self.flags(),
+                    *link,
+                    str(kernel_object),
+                    str(wrapper_object),
+                    *output,
+                ],
+            ]
+        else:
+            commands = [
+                [
+                    *self.compiler(),
+                    *self.flags(),
+                    "-fPIC",
+                    *link,
+                    *includes,
+                    str(source),
+                    str(wrapper_path),
+                    *output,
+                ]
+            ]
+        for command in commands:
+            try:
+                result = subprocess.run(
+                    command, capture_output=True, text=True, check=False
+                )
+            except OSError as error:
+                raise RuntimeError(f"no compiler {command[0]!r}") from error
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"building the {_language(source)} kernel {source.name} failed:\n"
+                    f"{' '.join(command)}\n{result.stdout}{result.stderr}"
+                )
         return build
 
     def compile(
@@ -468,7 +543,9 @@ class CCache:
         Parameters
         ----------
         source : str or Path
-            The C source (``<name>_c.c``).
+            The C source (``<name>_c.c``) or the C++ source (``<name>_cpp.cpp``,
+            any suffix of :data:`CXX_SUFFIXES`), which defines ``name`` as
+            ``extern "C"``.
         name : str
             The kernel function in it.
         reference : callable
@@ -493,7 +570,7 @@ class CCache:
         source = Path(source).resolve()
         include_dirs = [Path(directory) for directory in include_dirs]
         parameters = c_parameters(reference)
-        stem = f"{name}_c"
+        stem = f"{name}_cpp" if _is_cxx(source) else f"{name}_c"
         wrapper = wrapper_source(name, stem, parameters)
         directory = f"{stem}-{self.build_key(source, wrapper, include_dirs)}"
         roots = [self.cache_root(), self.fallback_root()]
@@ -517,7 +594,9 @@ class CCache:
             shutil.rmtree(staging, ignore_errors=True)
         extension = _load_extension(target, stem)
         if extension is None:
-            raise ImportError(f"compiled C kernel {stem} not found in {target}")
+            raise ImportError(
+                f"compiled {_language(source)} kernel {stem} not found in {target}"
+            )
         return getattr(extension, name)
 
     def __repr__(self) -> str:

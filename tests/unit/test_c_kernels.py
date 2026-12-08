@@ -1,6 +1,6 @@
-"""C host kernels (``<name>_c.c``): the signature, the wrapper, the cache and the dispatch.
+"""C and C++ host kernels (``<name>_c.c``, ``<name>_cpp.cpp``): the signature, the wrapper, the cache and the dispatch.
 
-Builds need a C compiler (``cc``); those tests are skipped without one.
+Builds need a C compiler (``cc``), the C++ ones also ``c++``; those tests are skipped without them.
 """
 
 import shutil
@@ -16,6 +16,9 @@ from cunumpy import _c_kernels as c_kernels
 
 COMPILER = shutil.which("cc")
 needs_compiler = pytest.mark.skipif(COMPILER is None, reason="no C compiler")
+needs_cxx = pytest.mark.skipif(
+    COMPILER is None or shutil.which("c++") is None, reason="no C and C++ compilers"
+)
 
 PYCCEL_SOURCE = '''\
 def axpy(x: "float[:,:]", y: "float[:,:]", a: float, n: int, flag: bool, out: "int32[:]") -> None:
@@ -42,8 +45,32 @@ void axpy(double *x, const int64_t *x_shape, double *y, const int64_t *y_shape,
 """
 
 
-def _package(tmp_path, monkeypatch, c_source=C_SOURCE, scale="1.0"):
-    """A package ``cpkg`` with one kernel folder ``axpy`` (Pyccel and C versions)."""
+CPP_SOURCE = """\
+#include <cstdint>
+#include <numeric>
+#include <vector>
+#include "scale.h"
+
+namespace {
+template <typename T>
+T scaled(T a) { return static_cast<T>(SCALE) * a; }
+}  // namespace
+
+extern "C" void axpy(double *x, const int64_t *x_shape, double *y, const int64_t *y_shape,
+                     double a, int64_t n, bool flag, int32_t *out, const int64_t *out_shape) {
+    (void)y_shape; (void)out_shape;
+    std::vector<int64_t> rows(n);
+    std::iota(rows.begin(), rows.end(), 0);
+    const int64_t m = x_shape[1];
+    for (int64_t i : rows)
+        for (int64_t j = 0; j < m; ++j) y[i * m + j] += scaled(a) * x[i * m + j];
+    if (flag) out[0] = 1;
+}
+"""
+
+
+def _package(tmp_path, monkeypatch, c_source=C_SOURCE, scale="1.0", cpp_source=None):
+    """A package ``cpkg`` with one kernel folder ``axpy`` (Pyccel, C and optionally C++ versions)."""
     root = tmp_path / "src"
     folder = root / "cpkg" / "kernels" / "axpy"
     folder.mkdir(parents=True)
@@ -56,6 +83,8 @@ def _package(tmp_path, monkeypatch, c_source=C_SOURCE, scale="1.0"):
     )
     (folder / "axpy_pyccel.py").write_text(PYCCEL_SOURCE)
     (folder / "axpy_c.c").write_text(c_source)
+    if cpp_source is not None:
+        (folder / "axpy_cpp.cpp").write_text(cpp_source)
     (folder / "scale.h").write_text(f"#define SCALE {scale}\n")
     monkeypatch.syspath_prepend(str(root))
     monkeypatch.setenv("CPKG_TEST_KERNEL_CACHE", str(tmp_path / "cache"))
@@ -255,6 +284,62 @@ def test_a_call_costs_about_a_microsecond(tmp_path, monkeypatch):
     for _ in range(2000):
         c(*args)
     assert (time.perf_counter() - start) / 2000 < 20e-6  # ctypes would be ~15 us
+
+
+@needs_cxx
+def test_the_cpp_version_comes_first_and_agrees_with_the_python_one(
+    tmp_path, monkeypatch
+):
+    kernel, _ = _package(tmp_path, monkeypatch, cpp_source=CPP_SOURCE)
+    host = kernel.host_kernel.kernel
+    assert host.names[:3] == ("cpp", "c", "pyccel")
+    args = _arguments()
+    kernel(*args)
+    assert kernel.selected() == "cpp"
+    expected = _arguments()
+    host.get("python")(*expected)
+    np.testing.assert_array_equal(args[1], expected[1])
+    assert args[5][0] == 1
+    with pytest.raises(TypeError, match="C-contiguous"):
+        host.get("cpp")(args[0][:, ::2], *args[1:])
+    strided = np.ones((3, 8))
+    kernel(args[0], strided[:, ::2], *args[2:])  # runs Pyccel (or Python), not C
+    np.testing.assert_array_equal(strided[:, ::2], expected[1])
+
+
+@needs_cxx
+def test_cpp_builds_are_cached_apart_and_keyed_on_cxx(tmp_path, monkeypatch):
+    kernel, folder = _package(tmp_path, monkeypatch, cpp_source=CPP_SOURCE)
+    cache = xp.kernels.CCache("cpkg-test")
+    reference = kernel.host_kernel.kernel.get("python")
+    cache.compile(folder / "axpy_cpp.cpp", "axpy", reference, ())
+    cache.compile(folder / "axpy_c.c", "axpy", reference, ())
+    names = sorted(
+        path.name.rpartition("-")[0] for path in cache.cache_root().iterdir()
+    )
+    assert names == ["axpy_c", "axpy_cpp"]
+    source = folder / "axpy_cpp.cpp"
+    key = cache.build_key(source, "wrapper", ())
+    assert cache.build_key(folder / "axpy_c.c", "wrapper", ()) != key
+    monkeypatch.setenv("CXX", "c++ -DUNUSED")
+    assert cache.build_key(source, "wrapper", ()) != key
+
+
+@needs_cxx
+def test_a_failing_cpp_build_falls_back_to_c(tmp_path, monkeypatch):
+    kernel, _ = _package(tmp_path, monkeypatch, cpp_source="this is not C++\n")
+    host = kernel.host_kernel.kernel
+    assert not host.available("cpp")
+    assert "building the C++ kernel axpy_cpp.cpp" in str(host.errors["cpp"])
+    assert kernel.selected() == "c"
+
+
+@needs_compiler
+def test_without_a_cpp_compiler_the_c_version_runs(tmp_path, monkeypatch):
+    monkeypatch.setenv("CXX", "cunumpy-no-such-compiler")
+    kernel, _ = _package(tmp_path, monkeypatch, cpp_source=CPP_SOURCE)
+    assert not kernel.host_kernel.kernel.available("cpp")
+    assert kernel.selected() == "c"
 
 
 def test_the_kernel_source_is_documented_in_the_module():
