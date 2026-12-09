@@ -20,10 +20,12 @@ and returns `void`:
 | Pyccel annotation | C parameters |
 | --- | --- |
 | `float` | `double` |
+| `float32` | `float` |
 | `int`, `int64` | `int64_t` |
 | `int32` | `int32_t` |
 | `bool` | `bool` |
 | `float[:,:]` | `double *x, const int64_t *x_shape` |
+| `float32[:]` | `float *x, const int64_t *x_shape` |
 | `int[:]` | `int64_t *x, const int64_t *x_shape` |
 | `int32[:,:,:]` | `int32_t *x, const int64_t *x_shape` |
 | `bool[:]` | `bool *x, const int64_t *x_shape` |
@@ -69,6 +71,45 @@ It gets the implementation `"cpp"`, which a call prefers to `"c"` and
 `"pyccel"`. The kernel is compiled with `CXX` (default `c++`), the generated
 wrapper with `CC`, and the two linked by `CXX`; both compilers are part of
 the build key.
+
+## float32 and float64 from one kernel
+
+A kernel generic over the element type is annotated as Pyccel takes it, with a
+`TypeVar` constrained to array types. Pyccel compiles one module that takes
+both; the C and C++ versions get one instance per element type, and the
+wrapper picks it at each call from the first array annotated with the type
+variable (another element type raises `TypeError`):
+
+```python
+# scale_pyccel.py
+from typing import TypeVar
+
+T = TypeVar("T", "float32[:]", "float64[:]")
+
+
+def scale(x: "T", factor: float, n: int) -> None:
+    for i in range(n):
+        x[i] *= factor
+```
+
+The C++ version is a function template (not `extern "C"`); C++ deduces its
+template arguments from the pointer types. Scalars and the other arrays keep
+their types, so the markers can be stored in float32 and computed in double:
+
+```cpp
+// scale_cpp.cpp
+#include <cstdint>
+
+template <typename Real>
+void scale(Real *x, const int64_t *x_shape, double factor, int64_t n) {
+    for (int64_t i = 0; i < n; ++i) x[i] = static_cast<Real>(x[i] * factor);
+}
+```
+
+The C version defines one function per instance, named after the element
+types: `scale_float32` and `scale_float64` (with two type variables
+`scale_float32_float64` and so on), e.g. from one macro. Each type variable
+multiplies the instances, and each type variable needs distinct element types.
 
 ## Building and dispatch
 

@@ -9,10 +9,12 @@ function takes the arguments of the Pyccel version, in the same order:
 Pyccel annotation      C parameters
 =====================  =================================================
 ``"float"``            ``double``
+``"float32"``          ``float``
 ``"int"``, ``"int64"``  ``int64_t``
 ``"int32"``            ``int32_t``
 ``"bool"``             ``bool``
 ``"float[:,:]"``       ``double *x, const int64_t *x_shape`` (C order)
+``"float32[:]"``       ``float *x, const int64_t *x_shape``
 ``"int[:]"``           ``int64_t *x, const int64_t *x_shape``
 ``"int32[:,:,:]"``     ``int32_t *x, const int64_t *x_shape``
 ``"bool[:]"``          ``bool *x, const int64_t *x_shape``
@@ -21,6 +23,17 @@ Pyccel annotation      C parameters
 Arrays must be C-contiguous; the function returns ``void``. A C++ version
 (``<name>_cpp.cpp``, compiled as C++17 with ``CXX``) declares the function
 ``extern "C"`` and may use templates, classes and the standard library inside.
+
+A kernel generic over the element type, annotated as Pyccel takes it with a
+``TypeVar`` (``T = TypeVar("T", "float32[:]", "float64[:]")`` and ``x: "T"``),
+has one instance per element type, chosen at each call from the array the
+type variable is first used for. The C version defines one function per
+instance, named after the element types (``push_float32``, ``push_float64``;
+with two type variables ``push_float32_float64`` and so on); the C++ version
+defines ``push`` as a function template, not ``extern "C"``, instantiated by
+deduction from the pointer types (``template <typename T> void push(T *x,
+const int64_t *x_shape, double dt)``).
+
 A generated
 wrapper (CPython fast-call, the buffer protocol, no NumPy headers) is compiled
 with the kernel into one extension module, so a call costs about as much as a
@@ -34,6 +47,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import itertools
 import os
 import platform
 import re
@@ -43,6 +57,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import typing
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,20 +70,30 @@ from cunumpy._pyccel_cache import (
     _writable,
 )
 
-__all__ = ["CCache", "CParameter", "c_parameters", "wrapper_source"]
+__all__ = [
+    "CCache",
+    "CInstance",
+    "CParameter",
+    "CSignature",
+    "c_parameters",
+    "c_signature",
+    "instances_source",
+    "wrapper_source",
+]
 
 #: Pyccel element types: (C type, buffer format kind, item size).
 _ELEMENT_TYPES = {
     "float": ("double", "f", 8),
     "float64": ("double", "f", 8),
+    "float32": ("float", "f", 4),
     "int": ("int64_t", "i", 8),
     "int64": ("int64_t", "i", 8),
     "int32": ("int32_t", "i", 4),
     "bool": ("bool", "b", 1),
 }
 
-#: Buffer format characters of each kind (the byte order prefix aside).
-_FORMATS = {"f": "d", "i": "bhilqBHILQnN", "b": "?"}
+#: The element type names used in the function names of generic instances.
+_CANONICAL = {"float": "float64", "int": "int64"}
 
 _ANNOTATION = re.compile(r"^\s*(\w+)\s*(?:\[\s*([:,\s]*)\])?\s*$")
 
@@ -82,7 +107,7 @@ CXX_STANDARD = "-std=c++17"
 DEFAULT_FLAGS = "-O3 -march=native"
 
 #: Format version of the generated wrapper; part of the build key.
-WRAPPER_VERSION = "1"
+WRAPPER_VERSION = "2"
 
 
 @dataclass(frozen=True)
@@ -96,8 +121,181 @@ class CParameter:
     ndim: int
 
 
+@dataclass(frozen=True)
+class CInstance:
+    """One instance of a C kernel: the function the wrapper calls, its element types and parameters."""
+
+    function: str
+    types: tuple[str, ...]
+    parameters: tuple[CParameter, ...]
+
+
+@dataclass(frozen=True)
+class CSignature:
+    """The C form of a kernel: one instance, or one per element type of its type variables.
+
+    `type_vars` are the names of the ``TypeVar`` annotations, `deduced_from`
+    the index of the array parameter each is read from at a call.
+    """
+
+    type_vars: tuple[str, ...]
+    deduced_from: tuple[int, ...]
+    instances: tuple[CInstance, ...]
+
+    @property
+    def generic(self) -> bool:
+        """Whether the kernel has type variables (several instances)."""
+        return bool(self.type_vars)
+
+
+def _annotation_text(annotation: Any) -> str:
+    if isinstance(annotation, str):
+        return annotation
+    if isinstance(annotation, typing.ForwardRef):
+        return annotation.__forward_arg__
+    return getattr(annotation, "__name__", str(annotation))
+
+
+def _type_var(function: Callable[..., Any], annotation: Any) -> typing.TypeVar | None:
+    """Return the ``TypeVar`` an annotation names (directly or by its name in the module)."""
+    if isinstance(annotation, typing.TypeVar):
+        return annotation
+    if isinstance(annotation, str):
+        candidate = getattr(function, "__globals__", {}).get(annotation.strip())
+        if isinstance(candidate, typing.TypeVar):
+            return candidate
+    return None
+
+
+def _c_parameter(kernel: str, name: str, text: str) -> CParameter:
+    match = _ANNOTATION.match(text)
+    if match is None or match.group(1) not in _ELEMENT_TYPES:
+        raise NotImplementedError(
+            f"{kernel}: annotation {text!r} of {name} has no C form"
+        )
+    c_type, kind, itemsize = _ELEMENT_TYPES[match.group(1)]
+    ndim = 0 if match.group(2) is None else match.group(2).count(":")
+    if match.group(2) is not None and ndim == 0:
+        raise NotImplementedError(f"{kernel}: annotation {text!r}")
+    return CParameter(name, c_type, kind, itemsize, ndim)
+
+
+def _element_name(text: str) -> str:
+    element = _ANNOTATION.match(text).group(1)  # type: ignore[union-attr]
+    return _CANONICAL.get(element, element)
+
+
+def _formats(parameter: CParameter) -> str:
+    """Return the buffer format characters an array of this parameter may have."""
+    if parameter.kind == "f":
+        return "d" if parameter.itemsize == 8 else "f"
+    return "bhilqBHILQnN" if parameter.kind == "i" else "?"
+
+
+def c_signature(
+    function: Callable[..., Any],
+    name: str | None = None,
+    *,
+    cxx: bool = False,
+) -> CSignature:
+    """Return the C form of a kernel, from the Pyccel annotations of ``function``.
+
+    A parameter annotated with a ``TypeVar`` whose constraints are Pyccel
+    array types, ``T = TypeVar("T", "float32[:]", "float64[:]")`` (as Pyccel
+    takes it), makes the kernel generic: one instance per combination of the
+    constraints, chosen at a call from the element type of the first array
+    annotated with each type variable.
+
+    Parameters
+    ----------
+    function : callable
+        The Python form of the Pyccel kernel.
+    name : str, optional
+        The kernel function in the C source; by default the name of `function`.
+    cxx : bool, optional
+        Whether the source is C++. The instances of a generic C kernel are
+        the source's functions ``<name>_<types>`` (``push_float32``); those of
+        a generic C++ kernel are generated functions that call the source's
+        function template ``<name>``, its template arguments deduced.
+
+    Returns
+    -------
+    CSignature
+        The instances: one for a kernel without type variables.
+
+    Raises
+    ------
+    NotImplementedError
+        For an annotation the C wrapper does not take (Fortran order, complex,
+        keyword-only parameters, a return value), a type variable without
+        array constraints or with two constraints of the same element type.
+    """
+    name = function.__name__ if name is None else name
+    signature = inspect.signature(function)
+    if signature.return_annotation not in (None, "None", inspect.Signature.empty):
+        raise NotImplementedError(f"{name}: C kernels return nothing")
+    slots: list[CParameter | str] = []
+    type_vars: dict[str, tuple[str, ...]] = {}
+    for parameter in signature.parameters.values():
+        if parameter.kind not in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            raise NotImplementedError(
+                f"{name}: parameter {parameter.name} is not positional"
+            )
+        annotation = parameter.annotation
+        if annotation is inspect.Parameter.empty:
+            raise NotImplementedError(
+                f"{name}: parameter {parameter.name} has no annotation"
+            )
+        type_var = _type_var(function, annotation)
+        if type_var is None:
+            slots.append(
+                _c_parameter(name, parameter.name, _annotation_text(annotation))
+            )
+            continue
+        if type_var.__name__ not in type_vars:
+            constraints = tuple(_annotation_text(c) for c in type_var.__constraints__)
+            for text in constraints:
+                if _c_parameter(name, parameter.name, text).ndim == 0:
+                    raise NotImplementedError(
+                        f"{name}: type variable {type_var.__name__} must be "
+                        f"constrained to array types, got {text!r}"
+                    )
+            elements = [_element_name(text) for text in constraints]
+            if not constraints or len(set(elements)) != len(elements):
+                raise NotImplementedError(
+                    f"{name}: type variable {type_var.__name__} needs constraints "
+                    f"of distinct element types, got {constraints}"
+                )
+            type_vars[type_var.__name__] = constraints
+        slots.append(type_var.__name__)
+
+    if not type_vars:
+        fixed = tuple(slot for slot in slots if isinstance(slot, CParameter))
+        return CSignature((), (), (CInstance(name, (), fixed),))
+    names = [p.name for p in signature.parameters.values()]
+    deduced_from = tuple(slots.index(var) for var in type_vars)
+    instances = []
+    for combination in itertools.product(*type_vars.values()):
+        chosen = dict(zip(type_vars, combination))
+        types = tuple(_element_name(text) for text in combination)
+        parameters = tuple(
+            _c_parameter(name, names[i], chosen[slot])
+            if isinstance(slot, str)
+            else slot
+            for i, slot in enumerate(slots)
+        )
+        function_name = f"{name}_{'_'.join(types)}"
+        if cxx:
+            function_name = f"cunumpy_{function_name}"
+        instances.append(CInstance(function_name, types, parameters))
+    return CSignature(tuple(type_vars), deduced_from, tuple(instances))
+
+
 def c_parameters(function: Callable[..., Any]) -> list[CParameter]:
-    """Return the C parameters of a kernel, from the Pyccel annotations of ``function``.
+    """Return the C parameters of a kernel without type variables.
 
     Parameters
     ----------
@@ -112,43 +310,15 @@ def c_parameters(function: Callable[..., Any]) -> list[CParameter]:
     Raises
     ------
     NotImplementedError
-        For an annotation the C wrapper does not take (Fortran order, complex,
-        keyword-only parameters, a return value).
+        For an annotation without a C form (see :func:`c_signature`), or a
+        generic kernel (use :func:`c_signature`).
     """
-    signature = inspect.signature(function)
-    if signature.return_annotation not in (None, "None", inspect.Signature.empty):
-        raise NotImplementedError(f"{function.__name__}: C kernels return nothing")
-    parameters = []
-    for parameter in signature.parameters.values():
-        if parameter.kind not in (
-            inspect.Parameter.POSITIONAL_ONLY,
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        ):
-            raise NotImplementedError(
-                f"{function.__name__}: parameter {parameter.name} is not positional"
-            )
-        annotation = parameter.annotation
-        if annotation is inspect.Parameter.empty:
-            raise NotImplementedError(
-                f"{function.__name__}: parameter {parameter.name} has no annotation"
-            )
-        text = (
-            annotation
-            if isinstance(annotation, str)
-            else getattr(annotation, "__name__", str(annotation))
+    signature = c_signature(function)
+    if signature.generic:
+        raise NotImplementedError(
+            f"{function.__name__} has type variables: use c_signature"
         )
-        match = _ANNOTATION.match(text)
-        if match is None or match.group(1) not in _ELEMENT_TYPES:
-            raise NotImplementedError(
-                f"{function.__name__}: annotation {text!r} of {parameter.name} "
-                "has no C form"
-            )
-        c_type, kind, itemsize = _ELEMENT_TYPES[match.group(1)]
-        ndim = 0 if match.group(2) is None else match.group(2).count(":")
-        if match.group(2) is not None and ndim == 0:
-            raise NotImplementedError(f"{function.__name__}: annotation {text!r}")
-        parameters.append(CParameter(parameter.name, c_type, kind, itemsize, ndim))
-    return parameters
+    return list(signature.instances[0].parameters)
 
 
 def _prototype(name: str, parameters: Sequence[CParameter]) -> str:
@@ -162,56 +332,130 @@ def _prototype(name: str, parameters: Sequence[CParameter]) -> str:
     return f"void {name}({', '.join(pieces) or 'void'})"
 
 
-def wrapper_source(name: str, module: str, parameters: Sequence[CParameter]) -> str:
+def _instance_call(index: int, instance: CInstance) -> str:
+    """Return the C function converting the arguments and calling one instance."""
+    declarations, conversions, releases, call = [], [], [], []
+    for position, p in enumerate(instance.parameters):
+        if p.ndim:
+            declarations.append(
+                f"    Py_buffer b{position} = {{0}};\n"
+                f"    int64_t s{position}[{p.ndim}];\n"
+            )
+            conversions.append(
+                f"    if (cunumpy_array(args[{position}], &b{position}, s{position}, "
+                f'{p.ndim}, "{_formats(p)}", {p.itemsize}, "{p.name}") < 0) goto done;\n'
+            )
+            releases.append(
+                f"    if (b{position}.obj) PyBuffer_Release(&b{position});\n"
+            )
+            call += [f"({p.c_type} *)b{position}.buf", f"s{position}"]
+            continue
+        declarations.append(f"    {p.c_type} a{position};\n")
+        if p.kind == "f":
+            conversions.append(
+                f"    {{ double v = PyFloat_AsDouble(args[{position}]);\n"
+                f"      if (v == -1.0 && PyErr_Occurred()) goto done;\n"
+                f"      a{position} = ({p.c_type})v; }}\n"
+            )
+        elif p.kind == "i":
+            conversions.append(
+                f"    {{ long long v = PyLong_AsLongLong(args[{position}]);\n"
+                f"      if (v == -1 && PyErr_Occurred()) goto done;\n"
+                f"      a{position} = ({p.c_type})v; }}\n"
+            )
+        else:
+            conversions.append(
+                f"    {{ int v = PyObject_IsTrue(args[{position}]);\n"
+                f"      if (v < 0) goto done;\n"
+                f"      a{position} = (bool)v; }}\n"
+            )
+        call.append(f"a{position}")
+    return f"""\
+static PyObject *cunumpy_call_{index}(PyObject *const *args)
+{{
+    PyObject *result = NULL;
+{"".join(declarations)}{"".join(conversions)}    Py_BEGIN_ALLOW_THREADS
+    {instance.function}({", ".join(call)});
+    Py_END_ALLOW_THREADS
+    result = Py_None;
+    Py_INCREF(result);
+    goto done;
+done:
+{"".join(releases)}    return result;
+}}
+"""
+
+
+def _dispatch(name: str, signature: CSignature) -> str:
+    """Return the body of the module function: choose the instance and call it."""
+    if not signature.generic:
+        return "    return cunumpy_call_0(args);\n"
+    first = signature.instances[0].parameters
+    lines = []
+    for var, index in enumerate(signature.deduced_from):
+        lines.append(
+            f"    char f{var}; Py_ssize_t z{var}; int d{var};\n"
+            f"    if (cunumpy_describe(args[{index}], &f{var}, &z{var}, &d{var}, "
+            f'"{first[index].name}") < 0) return NULL;\n'
+        )
+    for k, instance in enumerate(signature.instances):
+        tests = []
+        for var, index in enumerate(signature.deduced_from):
+            p = instance.parameters[index]
+            tests.append(
+                f'cunumpy_matches(f{var}, z{var}, d{var}, "{_formats(p)}", '
+                f"{p.itemsize}, {p.ndim})"
+            )
+        lines.append(f"    if ({' && '.join(tests)}) return cunumpy_call_{k}(args);\n")
+    found = ", ".join(
+        f"{first[index].name} '%c' of %zd bytes in %d dimensions"
+        for index in signature.deduced_from
+    )
+    values = ", ".join(
+        f"f{var} ? f{var} : '?', z{var}, d{var}"
+        for var in range(len(signature.deduced_from))
+    )
+    types = ", ".join("/".join(i.types) for i in signature.instances)
+    lines.append(
+        f'    PyErr_Format(PyExc_TypeError, "{name}: no instance ({types}) takes '
+        f'{found}", {values});\n'
+        "    return NULL;\n"
+    )
+    return "".join(lines)
+
+
+def wrapper_source(
+    name: str,
+    module: str,
+    signature: CSignature | Sequence[CParameter],
+) -> str:
     """Return the C source of the extension module ``module`` calling the kernel ``name``.
 
     Parameters
     ----------
     name : str
-        The kernel function in the C source.
+        The kernel's name: of the module function, and of the C function if
+        the kernel has no type variables.
     module : str
         The name of the extension module (its ``PyInit_`` function).
-    parameters : sequence of CParameter
-        The kernel's parameters (:func:`c_parameters`).
+    signature : CSignature or sequence of CParameter
+        The kernel's instances (:func:`c_signature`), or the parameters of a
+        kernel without type variables (:func:`c_parameters`).
 
     Returns
     -------
     str
         The wrapper's C source.
     """
-    count = len(parameters)
-    declarations, conversions, releases, call = [], [], [], []
-    for index, p in enumerate(parameters):
-        if p.ndim:
-            declarations.append(
-                f"    Py_buffer b{index} = {{0}};\n    int64_t s{index}[{p.ndim}];\n"
-            )
-            conversions.append(
-                f"    if (cunumpy_array(args[{index}], &b{index}, s{index}, {p.ndim}, "
-                f"'{p.kind}', {p.itemsize}, \"{p.name}\") < 0) goto done;\n"
-            )
-            releases.append(f"    if (b{index}.obj) PyBuffer_Release(&b{index});\n")
-            call += [f"({p.c_type} *)b{index}.buf", f"s{index}"]
-            continue
-        declarations.append(f"    {p.c_type} a{index};\n")
-        if p.kind == "f":
-            conversions.append(
-                f"    a{index} = PyFloat_AsDouble(args[{index}]);\n"
-                f"    if (a{index} == -1.0 && PyErr_Occurred()) goto done;\n"
-            )
-        elif p.kind == "i":
-            conversions.append(
-                f"    {{ long long v = PyLong_AsLongLong(args[{index}]);\n"
-                f"      if (v == -1 && PyErr_Occurred()) goto done;\n"
-                f"      a{index} = ({p.c_type})v; }}\n"
-            )
-        else:
-            conversions.append(
-                f"    {{ int v = PyObject_IsTrue(args[{index}]);\n"
-                f"      if (v < 0) goto done;\n"
-                f"      a{index} = (bool)v; }}\n"
-            )
-        call.append(f"a{index}")
+    if not isinstance(signature, CSignature):
+        signature = CSignature((), (), (CInstance(name, (), tuple(signature)),))
+    count = len(signature.instances[0].parameters)
+    prototypes = "".join(
+        f"{_prototype(i.function, i.parameters)};\n" for i in signature.instances
+    )
+    calls = "\n".join(
+        _instance_call(k, instance) for k, instance in enumerate(signature.instances)
+    )
     return f"""\
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
@@ -219,10 +463,23 @@ def wrapper_source(name: str, module: str, parameters: Sequence[CParameter]) -> 
 #include <stdint.h>
 #include <string.h>
 
-{_prototype(name, parameters)};
+{prototypes}
+static char cunumpy_format(const Py_buffer *buffer)
+{{
+    const char *format = buffer->format ? buffer->format : "B";
+    if (*format == '<' || *format == '=' || *format == '@' || *format == '!' ||
+        *format == '>') format++;
+    return format[0] != '\\0' && format[1] == '\\0' ? format[0] : '\\0';
+}}
 
-static int cunumpy_array(PyObject *object, Py_buffer *buffer, int64_t *shape,
-                         int ndim, char kind, Py_ssize_t itemsize, const char *name)
+static int cunumpy_matches(char format, Py_ssize_t itemsize, int ndim,
+                           const char *formats, Py_ssize_t want_itemsize, int want_ndim)
+{{
+    return format != '\\0' && strchr(formats, format) != NULL &&
+           itemsize == want_itemsize && ndim == want_ndim;
+}}
+
+static int cunumpy_buffer(PyObject *object, Py_buffer *buffer, const char *name)
 {{
     int flags = PyBUF_C_CONTIGUOUS | PyBUF_FORMAT;
     if (PyObject_GetBuffer(object, buffer, flags | PyBUF_WRITABLE) < 0) {{
@@ -233,41 +490,51 @@ static int cunumpy_array(PyObject *object, Py_buffer *buffer, int64_t *shape,
             return -1;
         }}
     }}
+    return 0;
+}}
+
+static int cunumpy_describe(PyObject *object, char *format, Py_ssize_t *itemsize,
+                            int *ndim, const char *name)
+{{
+    Py_buffer buffer = {{0}};
+    if (cunumpy_buffer(object, &buffer, name) < 0) return -1;
+    *format = cunumpy_format(&buffer);
+    *itemsize = buffer.itemsize;
+    *ndim = buffer.ndim;
+    PyBuffer_Release(&buffer);
+    return 0;
+}}
+
+static int cunumpy_array(PyObject *object, Py_buffer *buffer, int64_t *shape,
+                         int ndim, const char *formats, Py_ssize_t itemsize,
+                         const char *name)
+{{
+    if (cunumpy_buffer(object, buffer, name) < 0) return -1;
     if (buffer->ndim != ndim) {{
         PyErr_Format(PyExc_TypeError, "{name}: argument %s must have %d dimensions, "
                      "got %d", name, ndim, buffer->ndim);
         return -1;
     }}
-    const char *format = buffer->format ? buffer->format : "B";
-    if (*format == '<' || *format == '=' || *format == '@' || *format == '!' ||
-        *format == '>') format++;
-    const char *kinds = kind == 'f' ? "d" : (kind == 'i' ? "bhilqBHILQnN" : "?");
-    if (buffer->itemsize != itemsize || format[1] != '\\0' ||
-        strchr(kinds, format[0]) == NULL) {{
+    if (!cunumpy_matches(cunumpy_format(buffer), buffer->itemsize, ndim, formats,
+                         itemsize, ndim)) {{
         PyErr_Format(PyExc_TypeError, "{name}: argument %s has element type '%s' of "
-                     "%zd bytes", name, format, buffer->itemsize);
+                     "%zd bytes", name, buffer->format ? buffer->format : "B",
+                     buffer->itemsize);
         return -1;
     }}
     for (int axis = 0; axis < ndim; ++axis) shape[axis] = (int64_t)buffer->shape[axis];
     return 0;
 }}
 
+{calls}
 static PyObject *cunumpy_call(PyObject *self, PyObject *const *args, Py_ssize_t nargs)
 {{
     (void)self;
-    PyObject *result = NULL;
-{"".join(declarations)}    if (nargs != {count}) {{
+    if (nargs != {count}) {{
         PyErr_Format(PyExc_TypeError, "{name}() takes {count} arguments, got %zd", nargs);
-        goto done;
+        return NULL;
     }}
-{"".join(conversions)}    Py_BEGIN_ALLOW_THREADS
-    {name}({", ".join(call)});
-    Py_END_ALLOW_THREADS
-    result = Py_None;
-    Py_INCREF(result);
-done:
-{"".join(releases)}    return result;
-}}
+{_dispatch(name, signature)}}}
 
 static PyMethodDef cunumpy_methods[] = {{
     {{"{name}", (PyCFunction)(void (*)(void))cunumpy_call, METH_FASTCALL, NULL}},
@@ -281,6 +548,39 @@ static struct PyModuleDef cunumpy_module = {{
 
 PyMODINIT_FUNC PyInit_{module}(void) {{ return PyModule_Create(&cunumpy_module); }}
 """
+
+
+def instances_source(source: Path, name: str, signature: CSignature) -> str:
+    """Return the C++ source defining the instances of a generic C++ kernel.
+
+    It includes `source` and defines one ``extern "C"`` function per instance
+    that calls the function template `name`, whose template arguments C++
+    deduces from the pointer types.
+
+    Parameters
+    ----------
+    source : Path
+        The C++ source with the function template.
+    name : str
+        The function template.
+    signature : CSignature
+        The kernel's instances, from :func:`c_signature` with ``cxx=True``.
+
+    Returns
+    -------
+    str
+        The C++ source.
+    """
+    functions = []
+    for instance in signature.instances:
+        arguments = []
+        for p in instance.parameters:
+            arguments += [p.name, f"{p.name}_shape"] if p.ndim else [p.name]
+        functions.append(
+            f'extern "C" {_prototype(instance.function, instance.parameters)} {{\n'
+            f"    {name}({', '.join(arguments)});\n}}\n"
+        )
+    return f'#include <cstdint>\n#include "{source}"\n\n' + "\n".join(functions)
 
 
 _INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
@@ -452,11 +752,17 @@ class CCache:
         stem: str,
         include_dirs: Sequence[Path],
         staging: Path,
+        instances: str | None = None,
     ) -> Path:
         build = staging / "build"
         build.mkdir()
         wrapper_path = build / f"{stem}_wrapper.c"
         wrapper_path.write_text(wrapper)
+        kernel_source = source
+        if instances is not None:
+            # a generic C++ kernel: the instances include the source
+            kernel_source = build / f"{stem}_instances.cpp"
+            kernel_source.write_text(instances)
         suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
         link = (
             ["-bundle", "-undefined", "dynamic_lookup"]
@@ -481,7 +787,7 @@ class CCache:
                     "-fPIC",
                     *includes,
                     "-c",
-                    str(source),
+                    str(kernel_source),
                     "-o",
                     str(kernel_object),
                 ],
@@ -561,7 +867,7 @@ class CCache:
         Raises
         ------
         NotImplementedError
-            If an annotation has no C form (see :func:`c_parameters`).
+            If an annotation has no C form (see :func:`c_signature`).
         RuntimeError
             With the compiler output if the build fails.
         PermissionError
@@ -569,10 +875,17 @@ class CCache:
         """
         source = Path(source).resolve()
         include_dirs = [Path(directory) for directory in include_dirs]
-        parameters = c_parameters(reference)
-        stem = f"{name}_cpp" if _is_cxx(source) else f"{name}_c"
-        wrapper = wrapper_source(name, stem, parameters)
-        directory = f"{stem}-{self.build_key(source, wrapper, include_dirs)}"
+        cxx = _is_cxx(source)
+        signature = c_signature(reference, name, cxx=cxx)
+        stem = f"{name}_cpp" if cxx else f"{name}_c"
+        wrapper = wrapper_source(name, stem, signature)
+        instances = (
+            instances_source(source, name, signature)
+            if cxx and signature.generic
+            else None
+        )
+        key = self.build_key(source, wrapper + (instances or ""), include_dirs)
+        directory = f"{stem}-{key}"
         roots = [self.cache_root(), self.fallback_root()]
         for root in roots:
             if (root / directory).is_dir():
@@ -584,7 +897,7 @@ class CCache:
             raise PermissionError(f"No writable kernel cache among {roots}")
         staging = Path(tempfile.mkdtemp(prefix=f".{stem}-", dir=target.parent))
         try:
-            build = self._build(source, wrapper, stem, include_dirs, staging)
+            build = self._build(source, wrapper, stem, include_dirs, staging, instances)
             _check_importable(build, stem)
             try:
                 os.rename(build, target)
