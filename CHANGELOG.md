@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- C and C++ host kernels in float32 and generic over the element type. `CCache` takes
+  `float32` annotations, and Pyccel `TypeVar` annotations (`T = TypeVar("T", "float32[:]",
+  "float64[:]")`): one instance per element type, picked by the wrapper at each call from the
+  array's dtype. A C kernel defines `<name>_float32` and `<name>_float64`; a C++ kernel is a
+  function template, instantiated by deduction. `c_signature` and `instances_source` give the
+  instances and the generated C++.
 - `xp.kernels.CudaKernelTemplate`: a CUDA function template instantiated for the dtypes of its
   arguments. A type parameter an array is declared with (`T*`, `const T*`, `Array2D<T>`) is
   deduced at each call, so one kernel runs float32 and float64 arrays as `name<float>` and
@@ -80,6 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `outputs_from_annotations` counted parameters annotated `float32`, `float64`, `int32` or
+  `int64` (scalars) as outputs.
 - The signature of a function template with a defaulted parameter (`typename Compute =
   double`) was read with the default as the parameter's name; trailing defaulted parameters
   may now be left out of `template_args`.

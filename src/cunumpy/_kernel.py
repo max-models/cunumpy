@@ -1348,7 +1348,17 @@ def kernel_outputs(
     )
 
 
-_SCALAR_ANNOTATIONS = {"int", "float", "bool", "complex", "str"}
+_SCALAR_ANNOTATIONS = {
+    "int",
+    "int32",
+    "int64",
+    "float",
+    "float32",
+    "float64",
+    "bool",
+    "complex",
+    "str",
+}
 
 
 def outputs_from_annotations(function: Callable[..., Any]) -> tuple[str, ...] | None:

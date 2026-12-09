@@ -82,7 +82,7 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
 | `MetalKernel` | `src/cunumpy/_metal_kernel.py` | MSL kernel through MLX, NumPy float32 in/out; not part of `Kernel` dispatch. |
 | `KernelPackage` | `src/cunumpy/_kernel_package.py` | One per downstream package: `cache` (PyccelCache), `c_cache`, `options`, `from_folder`, `metal_kernel`. |
 | `PyccelCache` | `src/cunumpy/_pyccel_cache.py` | Builds a module with `pyccel compile`, keyed on source + deps + versions; callable as `compile_host`. |
-| `CCache` | `src/cunumpy/_c_kernels.py` | Builds `<name>_c.c` (`CC`) or `<name>_cpp.cpp` (`CXX`, C++17) with a generated Python wrapper; `compile`. |
+| `CCache` | `src/cunumpy/_c_kernels.py` | Builds `<name>_c.c` (`CC`) or `<name>_cpp.cpp` (`CXX`, C++17) with a generated Python wrapper; `compile`. Pyccel `TypeVar` kernels get one instance per element type, chosen at the call. |
 | `count_transfers`, `assert_no_transfers`, `TransferBudget` | `src/cunumpy/_transfers.py` | Record transfer/sync/fallback events while active. |
 | `HostStaging`, `to_host_async`, `DeviceMirror`, `DeviceCopies` | `_staging.py`, `_mirror.py`, `_device_copies.py` | Non-blocking device-to-host copies; device copy of a host buffer; cached device tables. |
 | `mpi_buffer`, `exchange`, `MPIStaging`, `mpi_is_cuda_aware` | `src/cunumpy/_mpi.py` | MPI with device buffers (CUDA-aware or pinned staging). |
@@ -138,7 +138,7 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
 - Device implementation order → `src/cunumpy/_kernel.py` (`DEVICE_KERNEL_ORDER`, `set_device_kernel_implementation`) and `Kernel._device_kernel` in `_dispatch.py`.
 - Which arguments are copied back after a host fallback → `PyccelKernel` in `src/cunumpy/_kernel.py` (`outputs`), `outputs_from_annotations`.
 - Pyccel build cache, keys, OpenMP and compiler flags → `src/cunumpy/_pyccel_cache.py` (`PyccelCache.build_key`, `compile`, `dependencies`).
-- C host kernels and their generated wrapper → `src/cunumpy/_c_kernels.py` (`c_parameters`, `wrapper_source`, `CCache`).
+- C host kernels and their generated wrapper → `src/cunumpy/_c_kernels.py` (`c_signature`, `wrapper_source`, `instances_source` for generic C++ kernels, `CCache`).
 - CUDA argument checks, struct packing, launch config → `src/cunumpy/_cuda_kernel.py` (`CudaKernel`, `CudaStruct`, `parse_cuda_signature`, `_LaunchConfig`).
 - Device-side helpers (indexing, atomics, reductions, RNG, Morton) → `src/cunumpy/cuda/include/cunumpy/*.cuh`; host twins in `_philox.py`, `_morton.py`.
 - Python-written CUDA kernels → `src/cunumpy/_python_kernels.py`.
