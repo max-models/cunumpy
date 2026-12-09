@@ -324,10 +324,10 @@ def blas_threads(
 ) -> Iterator[dict[str, int]]:
     """Run a block with every BLAS at ``num_threads`` threads, then restore them.
 
-    ::
-
-        with xp.threads.blas_threads(1):
-            step()   # OpenMP kernels and BLAS calls, without spinning BLAS threads
+    ```python
+    with xp.threads.blas_threads(1):
+        step()   # OpenMP kernels and BLAS calls, without spinning BLAS threads
+    ```
 
     Parameters
     ----------
