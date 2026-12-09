@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Generic C and C++ host kernels take a Pyccel `TypeVar` constrained to element types
+  (`S = TypeVar("S", "float32", "float64")`), indexed with each array's rank (`x: "S[:]"`,
+  `field: "S[:,:]"`) or annotating a scalar: every parameter takes the same element type,
+  so a kernel with arrays of several ranks has one instance per element type, not one per
+  combination of rank-bound type variables.
 - C and C++ host kernels in float32 and generic over the element type. `CCache` takes
   `float32` annotations, and Pyccel `TypeVar` annotations (`T = TypeVar("T", "float32[:]",
   "float64[:]")`): one instance per element type, picked by the wrapper at each call from the
