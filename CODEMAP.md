@@ -76,6 +76,7 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
 | `set_/use_/get_host_kernel_implementation`, `..._device_kernel_implementation` | `src/cunumpy/_kernel.py` | Global choice of implementation (`HOST_IMPLEMENTATIONS`, `DEVICE_IMPLEMENTATIONS`). |
 | `as_kernel_array`, `kernel_output(s)`, `outputs_from_annotations` | `src/cunumpy/_kernel.py` | Bring kernel arguments to the side of a main array; find written arguments from annotations. |
 | `CudaKernel`, `BoundLaunch`, `CudaKernelVariants` | `src/cunumpy/_cuda_kernel.py` | CUDA C kernel: parse signature, check/cast arguments, compile on first call; `from_file`, `bind`, `compile`, `launch_shape`. |
+| `CudaKernelTemplate`, `cuda_kernel_from_file` | `src/cunumpy/_cuda_kernel.py` | CUDA function template: type parameters deduced from the dtypes of `T*`/`ArrayND<T>` arguments, one cached `CudaKernel` per instantiation. |
 | `CudaArguments`, `CudaStruct`, `CudaStructArguments` | `src/cunumpy/_cuda_kernel.py` | Argument objects (`__cuda_args__`): flattened groups or C structs by value; `CudaStruct.from_signature`. |
 | `CupyJitKernel`, `NumbaCudaKernel` | `src/cunumpy/_python_kernels.py` | Device kernels written in Python, launched like `CudaKernel`. |
 | `MetalKernel` | `src/cunumpy/_metal_kernel.py` | MSL kernel through MLX, NumPy float32 in/out; not part of `Kernel` dispatch. |

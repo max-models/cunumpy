@@ -2,7 +2,8 @@
 
 A :class:`Kernel` pairs a host implementation (Pyccel, numba, NumPy or plain
 Python, wrapped in a :class:`PyccelKernel`) with optional CUDA versions, in
-CUDA C (:class:`CudaKernel`) or in Python (:class:`CupyJitKernel` with
+CUDA C (:class:`CudaKernel`, or :class:`CudaKernelTemplate` for a function
+template instantiated per argument dtype) or in Python (:class:`CupyJitKernel` with
 ``cupyx.jit``, :class:`NumbaCudaKernel` with numba-cuda), and runs the one
 matching the arrays it is given; a :class:`KernelCatalog` loads every kernel of
 a package::
@@ -39,7 +40,12 @@ mode) in :mod:`cunumpy.cuda`, and the pytest helpers for kernel pairs in
 """
 
 from cunumpy._c_kernels import CCache
-from cunumpy._cuda_kernel import BoundLaunch, CudaKernel, CudaKernelVariants
+from cunumpy._cuda_kernel import (
+    BoundLaunch,
+    CudaKernel,
+    CudaKernelTemplate,
+    CudaKernelVariants,
+)
 from cunumpy._dispatch import Kernel, KernelCatalog
 from cunumpy._fusion import fuse
 from cunumpy._kernel import (
@@ -73,6 +79,7 @@ __all__ = [
     "CCache",
     "CompiledHostKernel",
     "CudaKernel",
+    "CudaKernelTemplate",
     "CudaKernelVariants",
     "CupyJitKernel",
     "HostImplementations",
