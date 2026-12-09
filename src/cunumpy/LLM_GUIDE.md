@@ -304,6 +304,10 @@ k.is_compiled  # successful compilation on the current CUDA device
 k.launch_shape(n_threads=None, *, grid=None, block=None, args=None) -> (grid, block)
 k.included_headers; k.compile_options(); k.debug_active()
 xp.kernels.CudaKernelVariants(factory).get(*key); .compile_all(keys, jobs=1)
+t = xp.kernels.CudaKernelTemplate(source, name, *, template_args=None, **CudaKernel options)
+t(*args, ...)  # instantiates name<float> or name<double> from the dtypes of the T* / ArrayND<T> arguments
+t.deduced; t.instantiate(Real=np.float32) -> CudaKernel; t.kernel_for(*args); t.instances; t.compile()
+xp.cuda.cuda_kernel_from_file(path)  # CudaKernelTemplate for a template, else CudaKernel (Kernel.from_folder uses it)
 xp.cuda.ctype_of(np.float64) == "double"
 xp.cuda.cuda_kernel_names(source); xp.cuda.parse_cuda_signature(source, name)
 xp.cuda.cuda_include_dir()

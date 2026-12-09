@@ -37,7 +37,12 @@ import array_api_compat
 import numpy as np
 import scope_profiler as sp
 
-from cunumpy._cuda_kernel import CudaKernel, _compile_in_threads
+from cunumpy._cuda_kernel import (
+    CudaKernel,
+    CudaKernelTemplate,
+    _compile_in_threads,
+    cuda_kernel_from_file,
+)
 from cunumpy._kernel import (
     DEVICE_KERNEL_ORDER,
     CompiledHostKernel,
@@ -55,7 +60,7 @@ from cunumpy.xp import get_backend
 
 __all__ = ["Kernel", "KernelCatalog"]
 
-DeviceKernel = CudaKernel | CupyJitKernel | NumbaCudaKernel
+DeviceKernel = CudaKernel | CudaKernelTemplate | CupyJitKernel | NumbaCudaKernel
 
 #: The other file name suffix of a CUDA C kernel in a kernel folder (besides ``_cuda.cu``).
 CUDA_C_SUFFIX = "_cuda_c.cu"
@@ -168,7 +173,9 @@ def _device_kernel_argument(
     """Return `kernel` as an instance of `cls`, wrapping a function."""
     if kernel is None or isinstance(kernel, cls):
         return kernel
-    if isinstance(kernel, (CudaKernel, PythonDeviceKernel)) or not callable(kernel):
+    if isinstance(
+        kernel, (CudaKernel, CudaKernelTemplate, PythonDeviceKernel)
+    ) or not callable(kernel):
         raise TypeError(
             f"{keyword} must be a {cls.__name__}, a function or None, "
             f"got {type(kernel).__name__}",
@@ -205,8 +212,10 @@ class Kernel:
     host_kernel : PyccelKernel or callable
         The host kernel. A plain callable is wrapped in a
         :class:`~cunumpy.kernels.PyccelKernel`.
-    cuda_kernel : CudaKernel, optional
-        The CUDA C kernel; None if it has not been written yet.
+    cuda_kernel : CudaKernel or CudaKernelTemplate, optional
+        The CUDA C kernel; None if it has not been written yet. A
+        :class:`~cunumpy.kernels.CudaKernelTemplate` is instantiated for the
+        dtypes of each call's arrays.
     cupy_jit_kernel : CupyJitKernel or callable, optional
         The kernel in Python with ``cupyx.jit``; a function is wrapped in a
         :class:`~cunumpy.kernels.CupyJitKernel`.
@@ -244,8 +253,9 @@ class Kernel:
         If `dispatch` or `missing_cuda` is unknown, or `host_options` is
         given with a ``PyccelKernel``.
     TypeError
-        If `cuda_kernel` is not a :class:`~cunumpy.kernels.CudaKernel`, or a
-        Python device kernel is of the wrong kind.
+        If `cuda_kernel` is not a :class:`~cunumpy.kernels.CudaKernel` or
+        :class:`~cunumpy.kernels.CudaKernelTemplate`, or a Python device
+        kernel is of the wrong kind.
 
     Notes
     -----
@@ -270,7 +280,7 @@ class Kernel:
     def __init__(
         self,
         host_kernel: PyccelKernel | Callable[..., Any],
-        cuda_kernel: CudaKernel | None = None,
+        cuda_kernel: CudaKernel | CudaKernelTemplate | None = None,
         *,
         cupy_jit_kernel: CupyJitKernel | Callable[..., Any] | None = None,
         numba_cuda_kernel: NumbaCudaKernel | Callable[..., Any] | None = None,
@@ -288,9 +298,11 @@ class Kernel:
             raise ValueError(
                 f"missing_cuda must be one of {_MISSING_CUDA}, got {missing_cuda!r}",
             )
-        if cuda_kernel is not None and not isinstance(cuda_kernel, CudaKernel):
+        if cuda_kernel is not None and not isinstance(
+            cuda_kernel, (CudaKernel, CudaKernelTemplate)
+        ):
             raise TypeError(
-                "cuda_kernel must be a CudaKernel or None, "
+                "cuda_kernel must be a CudaKernel, a CudaKernelTemplate or None, "
                 f"got {type(cuda_kernel).__name__}",
             )
         if not isinstance(host_kernel, PyccelKernel):
@@ -422,7 +434,10 @@ class Kernel:
             Passed on to :meth:`CudaKernel.from_file
             <cunumpy.kernels.CudaKernel.from_file>`, e.g. ``block_size``;
             ``block_size``, ``n_threads_from`` and ``debug`` also to the Python
-            device kernels.
+            device kernels. A CUDA function template becomes a
+            :class:`~cunumpy.kernels.CudaKernelTemplate`, its types deduced
+            from the argument dtypes, unless ``template_args`` is a sequence
+            (see :func:`~cunumpy.cuda.cuda_kernel_from_file`).
 
         Returns
         -------
@@ -538,7 +553,7 @@ class Kernel:
                     )
                 cuda_path = alternative
         cuda_kernel = (
-            CudaKernel.from_file(cuda_path, name, **cuda_options)
+            cuda_kernel_from_file(cuda_path, name, **cuda_options)
             if cuda_path.is_file()
             else None
         )
@@ -576,7 +591,7 @@ class Kernel:
         return self._host_kernel
 
     @property
-    def cuda_kernel(self) -> CudaKernel | None:
+    def cuda_kernel(self) -> CudaKernel | CudaKernelTemplate | None:
         """The CUDA kernel, or None if there is none."""
         return self._cuda_kernel
 
@@ -669,13 +684,16 @@ class Kernel:
         host = self.host_parameters()
         if host is None:
             return
-        if self._cuda_kernel is not None and self._cuda_kernel.signature is not None:
+        cuda = None
+        if isinstance(self._cuda_kernel, CudaKernelTemplate):
+            cuda = list(self._cuda_kernel.parameter_names)
+        elif self._cuda_kernel is not None and self._cuda_kernel.signature is not None:
             cuda = [param.name for param in self._cuda_kernel.signature]
-            if host != cuda:
-                raise ValueError(
-                    f"kernel {self._name!r}: the host kernel takes "
-                    f"({', '.join(host)}), the CUDA kernel ({', '.join(cuda)})",
-                )
+        if cuda is not None and host != cuda:
+            raise ValueError(
+                f"kernel {self._name!r}: the host kernel takes "
+                f"({', '.join(host)}), the CUDA kernel ({', '.join(cuda)})",
+            )
         for key, kernel in self._device_kernels.items():
             if key == "cuda_c" or not kernel.available():
                 continue

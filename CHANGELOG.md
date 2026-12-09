@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `xp.kernels.CudaKernelTemplate`: a CUDA function template instantiated for the dtypes of its
+  arguments. A type parameter an array is declared with (`T*`, `const T*`, `Array2D<T>`) is
+  deduced at each call, so one kernel runs float32 and float64 arrays as `name<float>` and
+  `name<double>`, each a cached `CudaKernel`; other parameters come from `template_args` (by
+  name) or their C++ default. `Kernel.from_folder` creates one for a template `.cu` function
+  (`xp.cuda.cuda_kernel_from_file`), and the emulation runs it as any `CudaKernel`.
 - C++ host kernels: a kernel folder may hold `<name>_cpp.cpp`, the C version's function declared
   `extern "C"` and compiled as C++17 with `CXX` (templates and the standard library inside).
   `CCache` builds it with the same generated wrapper; the implementation `"cpp"` comes before
@@ -71,6 +77,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (Pyodide), now leaves the kernel on its NumPy or numba version instead of failing the import of
   the package. The parameter names and `outputs="annotations"` come from the new
   `HostImplementations.reference`: the Python version, else the NumPy or numba one.
+
+### Fixed
+
+- The signature of a function template with a defaulted parameter (`typename Compute =
+  double`) was read with the default as the parameter's name; trailing defaulted parameters
+  may now be left out of `template_args`.
 
 ## [0.8.0] - 2026-11-16
 
