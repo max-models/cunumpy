@@ -34,6 +34,13 @@ defines ``push`` as a function template, not ``extern "C"``, instantiated by
 deduction from the pointer types (``template <typename T> void push(T *x,
 const int64_t *x_shape, double dt)``).
 
+A type variable may instead be constrained to element types (``S =
+TypeVar("S", "float32", "float64")``) and indexed with the rank of each
+array (``x: "S[:]", field: "S[:,:]"``, a scalar ``dt: "S"``): every
+parameter it annotates then takes the same element type, so a kernel with
+arrays of several ranks has one instance per element type, not one per
+combination.
+
 A generated
 wrapper (CPython fast-call, the buffer protocol, no NumPy headers) is compiled
 with the kernel into one extension module, so a call costs about as much as a
@@ -167,6 +174,19 @@ def _type_var(function: Callable[..., Any], annotation: Any) -> typing.TypeVar |
     return None
 
 
+def _indexed_type_var(
+    function: Callable[..., Any], text: str
+) -> tuple[typing.TypeVar, str] | None:
+    """Return the ``TypeVar`` and the index (``"[:, :]"``) of an annotation ``"S[:, :]"``."""
+    match = _ANNOTATION.match(text)
+    if match is None or match.group(2) is None:
+        return None
+    candidate = getattr(function, "__globals__", {}).get(match.group(1))
+    if not isinstance(candidate, typing.TypeVar):
+        return None
+    return candidate, f"[{match.group(2)}]"
+
+
 def _c_parameter(kernel: str, name: str, text: str) -> CParameter:
     match = _ANNOTATION.match(text)
     if match is None or match.group(1) not in _ELEMENT_TYPES:
@@ -206,6 +226,11 @@ def c_signature(
     constraints, chosen at a call from the element type of the first array
     annotated with each type variable.
 
+    A ``TypeVar`` constrained to element types instead, ``S = TypeVar("S",
+    "float32", "float64")``, is indexed with the rank of each array it
+    annotates (``"S[:]"``, ``"S[:,:]"``) or annotates a scalar (``"S"``); all
+    of them take the same element type, read from the first array.
+
     Parameters
     ----------
     function : callable
@@ -227,15 +252,19 @@ def c_signature(
     ------
     NotImplementedError
         For an annotation the C wrapper does not take (Fortran order, complex,
-        keyword-only parameters, a return value), a type variable without
-        array constraints or with two constraints of the same element type.
+        keyword-only parameters, a return value), a type variable with
+        constraints of both array and element types or with two constraints
+        of the same element type, an array type variable indexed, or an
+        element type variable used for no array.
     """
     name = function.__name__ if name is None else name
     signature = inspect.signature(function)
     if signature.return_annotation not in (None, "None", inspect.Signature.empty):
         raise NotImplementedError(f"{name}: C kernels return nothing")
-    slots: list[CParameter | str] = []
+    # a slot is a fixed parameter, or a type variable and the index it is used with
+    slots: list[CParameter | tuple[str, str]] = []
     type_vars: dict[str, tuple[str, ...]] = {}
+    element_vars: set[str] = set()  # constrained to element types: used as S[:] or S
     for parameter in signature.parameters.values():
         if parameter.kind not in (
             inspect.Parameter.POSITIONAL_ONLY,
@@ -249,41 +278,66 @@ def c_signature(
             raise NotImplementedError(
                 f"{name}: parameter {parameter.name} has no annotation"
             )
-        type_var = _type_var(function, annotation)
+        type_var, index = _type_var(function, annotation), ""
         if type_var is None:
-            slots.append(
-                _c_parameter(name, parameter.name, _annotation_text(annotation))
-            )
-            continue
-        if type_var.__name__ not in type_vars:
+            text = _annotation_text(annotation)
+            indexed = _indexed_type_var(function, text.strip().strip("'\""))
+            if indexed is None:
+                slots.append(_c_parameter(name, parameter.name, text))
+                continue
+            type_var, index = indexed
+        var = type_var.__name__
+        if var not in type_vars:
             constraints = tuple(_annotation_text(c) for c in type_var.__constraints__)
-            for text in constraints:
-                if _c_parameter(name, parameter.name, text).ndim == 0:
-                    raise NotImplementedError(
-                        f"{name}: type variable {type_var.__name__} must be "
-                        f"constrained to array types, got {text!r}"
-                    )
+            ranks = {_c_parameter(name, parameter.name, t).ndim for t in constraints}
+            if ranks == {0}:
+                element_vars.add(var)
+            elif 0 in ranks:
+                raise NotImplementedError(
+                    f"{name}: type variable {var} must be constrained to array "
+                    f"types or to element types, got {constraints}"
+                )
             elements = [_element_name(text) for text in constraints]
             if not constraints or len(set(elements)) != len(elements):
                 raise NotImplementedError(
-                    f"{name}: type variable {type_var.__name__} needs constraints "
+                    f"{name}: type variable {var} needs constraints "
                     f"of distinct element types, got {constraints}"
                 )
-            type_vars[type_var.__name__] = constraints
-        slots.append(type_var.__name__)
+            type_vars[var] = constraints
+        if index and var not in element_vars:
+            raise NotImplementedError(
+                f"{name}: type variable {var} is constrained to array types, "
+                f"{parameter.name} cannot index it ({var}{index})"
+            )
+        slots.append((var, index))
 
     if not type_vars:
         fixed = tuple(slot for slot in slots if isinstance(slot, CParameter))
         return CSignature((), (), (CInstance(name, (), fixed),))
     names = [p.name for p in signature.parameters.values()]
-    deduced_from = tuple(slots.index(var) for var in type_vars)
+    deduced = []
+    for var in type_vars:
+        arrays = [
+            i
+            for i, slot in enumerate(slots)
+            if isinstance(slot, tuple)
+            and slot[0] == var
+            and (slot[1] or var not in element_vars)
+        ]
+        if not arrays:
+            raise NotImplementedError(
+                f"{name}: type variable {var} is not used for an array, "
+                "so a call cannot choose its element type"
+            )
+        deduced.append(arrays[0])
+    deduced_from = tuple(deduced)
     instances = []
     for combination in itertools.product(*type_vars.values()):
         chosen = dict(zip(type_vars, combination))
         types = tuple(_element_name(text) for text in combination)
         parameters = tuple(
-            _c_parameter(name, names[i], chosen[slot])
-            if isinstance(slot, str)
+            _c_parameter(name, names[i], chosen[slot[0]] + slot[1])
+            if isinstance(slot, tuple)
             else slot
             for i, slot in enumerate(slots)
         )

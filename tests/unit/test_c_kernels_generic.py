@@ -21,6 +21,8 @@ needs_cxx = pytest.mark.skipif(
 
 T = typing.TypeVar("T", "float32[:]", "float64[:]")  # noqa: F821 -- Pyccel types
 M = typing.TypeVar("M", "float32[:,:]", "float64[:,:]")  # noqa: F821 -- Pyccel types
+E = typing.TypeVar("E", "float32", "float64")  # noqa: F821 -- Pyccel types
+MIXED = typing.TypeVar("MIXED", "float32", "float64[:]")  # noqa: F821
 
 PYCCEL_SOURCE = '''\
 from typing import TypeVar
@@ -152,6 +154,59 @@ def test_type_variables_need_distinct_array_constraints(constraints):
         c_kernels.c_signature(scale)
 
 
+def test_an_element_type_variable_ties_the_ranks_to_one_element_type():
+    def push(x: "E[:]", field: "E[:,:]", mesh: "float[:]", dt: "E", n: int) -> None:
+        pass
+
+    signature = c_kernels.c_signature(push)
+    assert signature.type_vars == ("E",)
+    assert signature.deduced_from == (0,)
+    assert [i.function for i in signature.instances] == [
+        "push_float32",
+        "push_float64",
+    ]
+    first = signature.instances[0].parameters
+    assert [(p.name, p.c_type, p.ndim) for p in first] == [
+        ("x", "float", 1),
+        ("field", "float", 2),
+        ("mesh", "double", 1),
+        ("dt", "float", 0),
+        ("n", "int64_t", 0),
+    ]
+
+
+def test_an_element_type_variable_is_read_from_its_first_array():
+    def push(dt: "E", x: "E[:,:]") -> None:
+        pass
+
+    assert c_kernels.c_signature(push).deduced_from == (1,)
+
+
+def _indexes_an_array_type_variable(x: "T[:]") -> None:
+    pass
+
+
+def _uses_an_element_type_variable_for_no_array(x: "E", n: int) -> None:
+    pass
+
+
+def _mixes_array_and_element_constraints(x: "MIXED[:]") -> None:
+    pass
+
+
+@pytest.mark.parametrize(
+    ("kernel", "match"),
+    [
+        (_indexes_an_array_type_variable, "cannot index it"),
+        (_uses_an_element_type_variable_for_no_array, "not used for an array"),
+        (_mixes_array_and_element_constraints, "array types or to element types"),
+    ],
+)
+def test_type_variables_used_the_wrong_way(kernel, match):
+    with pytest.raises(NotImplementedError, match=match):
+        c_kernels.c_signature(kernel)
+
+
 # Builds -------------------------------------------------------------------------------#
 
 
@@ -258,3 +313,86 @@ def test_pyccel_builds_the_same_generic_kernel(tmp_path, monkeypatch, dtype):
     x = np.arange(5, dtype=dtype)
     pyccel(x, 0.5, 4)
     np.testing.assert_array_equal(x, np.array([0, 0.5, 1, 1.5, 4], dtype=dtype))
+
+
+ELEMENT_PYCCEL_SOURCE = '''\
+from typing import TypeVar
+
+S = TypeVar("S", "float32", "float64")
+
+
+def drift(x: "S[:,:]", v: "S[:]", dt: "S") -> None:
+    """x[i, :] += dt * v, in the element type of x."""
+    for i in range(x.shape[0]):
+        for j in range(x.shape[1]):
+            x[i, j] += dt * v[j]
+'''
+
+ELEMENT_CPP_SOURCE = """\
+#include <cstdint>
+
+template <typename Real>
+void drift(Real *x, const int64_t *x_shape, Real *v, const int64_t *v_shape, Real dt) {
+    (void)v_shape;
+    for (int64_t i = 0; i < x_shape[0]; ++i)
+        for (int64_t j = 0; j < x_shape[1]; ++j) x[i * x_shape[1] + j] += dt * v[j];
+}
+"""
+
+
+def _drift(tmp_path, monkeypatch, cpp):
+    """A package ``gpkg`` with one kernel ``drift`` generic over an element type variable."""
+    root = tmp_path / "src"
+    folder = root / "gpkg" / "kernels" / "drift"
+    folder.mkdir(parents=True)
+    (root / "gpkg" / "__init__.py").write_text("")
+    (root / "gpkg" / "kernels" / "__init__.py").write_text("")
+    (folder / "__init__.py").write_text(
+        "import cunumpy as xp\n"
+        "PACKAGE = xp.kernels.KernelPackage('gpkg-test')\n"
+        "kernel = PACKAGE.from_folder(__name__)\n"
+    )
+    (folder / "drift_pyccel.py").write_text(ELEMENT_PYCCEL_SOURCE)
+    if cpp:
+        (folder / "drift_cpp.cpp").write_text(ELEMENT_CPP_SOURCE)
+    monkeypatch.syspath_prepend(str(root))
+    monkeypatch.setenv("GPKG_TEST_KERNEL_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPKG_TEST_OPENMP", "0")
+    for name in [m for m in sys.modules if m == "gpkg" or m.startswith("gpkg.")]:
+        monkeypatch.delitem(sys.modules, name)
+    from gpkg.kernels.drift import kernel
+
+    return kernel
+
+
+@needs_cxx
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_a_cpp_kernel_with_an_element_type_variable(tmp_path, monkeypatch, dtype):
+    kernel = _drift(tmp_path, monkeypatch, cpp=True)
+    x = np.zeros((2, 3), dtype=dtype)
+    kernel(x, np.arange(3, dtype=dtype), 0.5)
+    assert kernel.selected() == "cpp"
+    np.testing.assert_array_equal(x, np.array([[0, 0.5, 1]] * 2, dtype=dtype))
+    compiled = kernel.host_kernel.kernel.get("cpp")
+    other = np.float64 if dtype == np.float32 else np.float32
+    with pytest.raises(TypeError):
+        compiled(x, np.arange(3, dtype=other), 0.5)
+
+
+@needs_compiler
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_pyccel_builds_a_kernel_with_an_element_type_variable(
+    tmp_path, monkeypatch, dtype
+):
+    pytest.importorskip("pyccel")
+    kernel = _drift(tmp_path, monkeypatch, cpp=False)
+    pyccel = kernel.host_kernel.kernel.get("pyccel")
+    assert not hasattr(pyccel, "__code__")
+    x = np.zeros((2, 3), dtype=dtype)
+    pyccel(x, np.arange(3, dtype=dtype), dtype(0.5))  # Pyccel: dt of the same dtype
+    np.testing.assert_array_equal(x, np.array([[0, 0.5, 1]] * 2, dtype=dtype))
+    with pytest.raises(TypeError, match="argument dt"):
+        pyccel(x, np.arange(3, dtype=dtype), 0.5)
+    x[:] = 0
+    pyccel(x, np.arange(3, dtype=dtype), dtype(0.5))
+    np.testing.assert_array_equal(x, np.array([[0, 0.5, 1]] * 2, dtype=dtype))

@@ -111,6 +111,27 @@ types: `scale_float32` and `scale_float64` (with two type variables
 `scale_float32_float64` and so on), e.g. from one macro. Each type variable
 multiplies the instances, and each type variable needs distinct element types.
 
+A kernel with arrays of several ranks would need one such type variable per
+rank, and the instances would multiply. Constrain the type variable to
+element types instead and index it with each array's rank: every parameter
+then takes the same element type, so there is one instance per element type
+(`push_float32`, `push_float64`):
+
+```python
+# push_pyccel.py
+from typing import TypeVar
+
+S = TypeVar("S", "float32", "float64")
+
+
+def push(x: "S[:]", field: "S[:,:]", dt: float, n: int) -> None: ...
+```
+
+A scalar may be annotated `S` too, but Pyccel then takes only a NumPy scalar
+of the arrays' dtype (`np.float32(0.1)`, not `0.1`), while the C wrapper
+converts any number. Annotate scalars `float` (computed in double) unless the
+arithmetic must be in the element type.
+
 ## Building and dispatch
 
 `KernelPackage` passes its `c_cache` (a `CCache`) to `Kernel.from_folder` as
