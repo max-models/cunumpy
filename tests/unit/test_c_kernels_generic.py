@@ -250,6 +250,8 @@ def test_a_c_kernel_without_its_instances_falls_back_to_pyccel(tmp_path, monkeyp
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_pyccel_builds_the_same_generic_kernel(tmp_path, monkeypatch, dtype):
     pytest.importorskip("pyccel")
+    # a serial build: a runner may have no OpenMP runtime (macOS without libomp)
+    monkeypatch.setenv("GPKG_TEST_OPENMP", "0")
     kernel, _ = _package(tmp_path, monkeypatch)
     pyccel = kernel.host_kernel.kernel.get("pyccel")
     assert not hasattr(pyccel, "__code__")  # the compiled module, not the Python one
