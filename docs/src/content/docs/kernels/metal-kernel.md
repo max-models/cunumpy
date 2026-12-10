@@ -17,6 +17,11 @@ Install it with `pip install 'cunumpy[metal]'` (MLX is installed on arm64 Macs
 only). `xp.kernels.metal_available()` is `True` when MLX is installed and a Metal
 GPU is present.
 
+A `Kernel` never dispatches to a Metal version by itself. A package that has
+Metal versions chooses them where `xp.kernels.metal_in_use()` is true, which
+`xp.kernels.use_metal()` turns on for the whole process (it raises without a
+Metal GPU), so one switch serves every package of a program.
+
 ## A first kernel
 
 ```python

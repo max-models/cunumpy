@@ -67,7 +67,7 @@ from cunumpy._kernel import (
     use_host_kernel_implementation,
 )
 from cunumpy._kernel_package import KernelPackage, source_roots
-from cunumpy._metal_kernel import MetalKernel, metal_available
+from cunumpy._metal_kernel import MetalKernel, metal_available, metal_in_use, use_metal
 from cunumpy._pyccel_cache import PyccelCache
 from cunumpy._python_kernels import CupyJitKernel, NumbaCudaKernel
 
@@ -97,10 +97,12 @@ __all__ = [
     "kernel_output",
     "kernel_outputs",
     "metal_available",
+    "metal_in_use",
     "outputs_from_annotations",
     "set_device_kernel_implementation",
     "set_host_kernel_implementation",
     "source_roots",
     "use_device_kernel_implementation",
     "use_host_kernel_implementation",
+    "use_metal",
 ]
