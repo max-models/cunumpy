@@ -47,7 +47,8 @@ optional-dependencies.julia = [ "juliacall" ]
 optional-dependencies.mlx = [ "mlx; sys_platform == 'darwin' and platform_machine == 'arm64'" ]
 optional-dependencies.torch = [ "torch" ]
 optional-dependencies.test = [ "coverage", "pytest", "scipy" ]
-optional-dependencies.test-compiled = [ "cunumpy[test]", "pyccel" ]
+# meson and ninja: Pyccel builds its STC library with them for a compiler configuration
+optional-dependencies.test-compiled = [ "cunumpy[test]", "meson", "ninja", "pyccel" ]
 urls."Source" = "https://github.com/max-models/cunumpy"
 scripts.cunumpy = "cunumpy._compile:main"
 

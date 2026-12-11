@@ -34,12 +34,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 
 import scope_profiler as sp
 
 from cunumpy._profile_tags import _PROFILE_TAGS
+from cunumpy._pyccel_options import GLOBAL_ARGS_ENV, PyccelOptions, args_from_env
 
 #: Bumped when the layout of a cached build changes (it was an ``epyccel``
 #: folder before the ``pyccel compile`` command line was used). Part of the key.
@@ -262,6 +265,10 @@ class PyccelCache:
         ``TREE_D_3D_KERNEL_CACHE``, ``TREE_D_3D_OPENMP`` and ``TREE_D_3D_FLAGS``).
     language : str, optional
         Pyccel's target language. Default ``"c"``.
+    pyccel_args : sequence of str, optional
+        ``pyccel compile`` arguments the package's kernels need; then come
+        ``CUNUMPY_PYCCEL_ARGS`` and ``<PREFIX>_PYCCEL_ARGS`` (see
+        :class:`~cunumpy.kernels.PyccelOptions` and :meth:`options`).
 
     Examples
     --------
@@ -275,7 +282,12 @@ class PyccelCache:
     """
 
     def __init__(
-        self, name: str, *, env_prefix: str | None = None, language: str = "c"
+        self,
+        name: str,
+        *,
+        env_prefix: str | None = None,
+        language: str = "c",
+        pyccel_args: Sequence[str] = (),
     ) -> None:
         if not name:
             raise ValueError("PyccelCache needs a package name")
@@ -286,6 +298,8 @@ class PyccelCache:
             else re.sub(r"[^0-9A-Za-z]", "_", name).upper()
         )
         self.language = language
+        #: The package's own ``pyccel compile`` arguments (e.g. ``["--libs", "m"]``).
+        self.pyccel_args = tuple(pyccel_args)
 
     @property
     def cache_env(self) -> str:
@@ -301,6 +315,55 @@ class PyccelCache:
     def flags_env(self) -> str:
         """Name of the environment variable with extra C compiler flags."""
         return f"{self.env_prefix}_FLAGS"
+
+    @property
+    def args_env(self) -> str:
+        """Name of the environment variable with this package's ``pyccel compile`` arguments."""
+        return f"{self.env_prefix}_PYCCEL_ARGS"
+
+    def _openmp_for(self, module: ModuleType) -> bool:
+        return self.openmp_enabled() or any(
+            _uses_openmp_runtime(text)
+            for text in (
+                _source_path(module).read_text(),
+                *self.dependencies(module).values(),
+            )
+        )
+
+    def options(self, module: ModuleType | None = None) -> PyccelOptions:
+        """Return the ``pyccel compile`` options of the builds.
+
+        The package's `pyccel_args`, then ``CUNUMPY_PYCCEL_ARGS``, then
+        ``<PREFIX>_PYCCEL_ARGS`` (a later one wins), with the flags of
+        ``<PREFIX>_FLAGS`` appended and OpenMP as :meth:`openmp_enabled` says
+        (or as `module` needs).
+
+        Parameters
+        ----------
+        module : module, optional
+            The kernel module, for its OpenMP setting.
+
+        Returns
+        -------
+        PyccelOptions
+            The options.
+
+        Raises
+        ------
+        ValueError
+            If an argument is unknown or not supported; the message names the
+            variable it came from.
+        """
+        options = PyccelOptions.parse(
+            [
+                (f"pyccel_args of {self!r}", self.pyccel_args),
+                (GLOBAL_ARGS_ENV, args_from_env(GLOBAL_ARGS_ENV)),
+                (self.args_env, args_from_env(self.args_env)),
+            ],
+            language=self.language,
+        ).with_flags(self.flags())
+        openmp = self.openmp_enabled() if module is None else self._openmp_for(module)
+        return replace(options, openmp=options.openmp or openmp)
 
     def flags(self) -> str:
         """Return the extra compiler flags of the builds (``<PREFIX>_FLAGS``, empty by default)."""
@@ -318,15 +381,6 @@ class PyccelCache:
     def openmp_enabled(self) -> bool:
         """Whether modules are built with OpenMP (``<PREFIX>_OPENMP=0`` turns it off)."""
         return os.environ.get(self.openmp_env, "1").lower() not in _FALSE
-
-    def _openmp_for(self, module: ModuleType) -> bool:
-        return self.openmp_enabled() or any(
-            _uses_openmp_runtime(text)
-            for text in (
-                _source_path(module).read_text(),
-                *self.dependencies(module).values(),
-            )
-        )
 
     def dependencies(self, module: ModuleType) -> dict[str, str]:
         """Return the modules `module` imports that are built with it, and their sources.
@@ -378,8 +432,10 @@ class PyccelCache:
     def build_key(self, module: ModuleType, language: str | None = None) -> str:
         """Return the key of `module`'s build, which changes with anything that changes it.
 
-        The module's own source, the language, the OpenMP setting, the extra
-        compiler flags (:meth:`flags`), the Pyccel,
+        The module's own source, every option of the build that changes it
+        (:meth:`PyccelOptions.key_parts <cunumpy.kernels.PyccelOptions.key_parts>`:
+        language, compiler and its version, flags, debug, include and library
+        options, MPI, OpenMP), the Pyccel,
         NumPy and Python versions and the platform, and the names and sources of
         the modules built with it (:meth:`dependencies`), so editing one of them
         rebuilds the kernel.
@@ -404,12 +460,13 @@ class PyccelCache:
         digest = hashlib.sha256()
         for name, source in self.dependencies(module).items():
             digest.update(f"dependency {name}\n{source}".encode())
+        options = self.options(module)
+        if language is not None:
+            options = replace(options, language=language)
         for part in (
             inspect.getsource(module),
-            language or self.language,
             _LAYOUT,
-            f"openmp={self._openmp_for(module)}",
-            f"flags={self.flags()}",
+            *options.key_parts(),
             _pyccel_version(),
             f"numpy={_numpy_version()}",
             sys.version,
@@ -421,26 +478,19 @@ class PyccelCache:
     @staticmethod
     def _run_pyccel(
         source: Path,
-        language: str,
+        options: PyccelOptions,
         output: Path,
-        openmp: bool,
         staging: Path,
-        flags: str = "",
     ) -> None:
         """Compile `source` into `output` with ``pyccel compile``; raise on failure."""
         command = [
             *_pyccel_command(),
             "compile",
             str(source),
-            "--language",
-            language,
             "--output",
             str(output),
+            *options.command(),
         ]
-        if openmp:
-            command.append("--openmp")
-        if flags:
-            command.append(f"--flags={flags}")
         # Pyccel writes lock files (``.lock_acquisition.lock``, ``stc.lock``) to
         # the directory it runs in: run it in the staging folder, removed after
         # the build, so they never land in the caller's working directory.
@@ -453,7 +503,7 @@ class PyccelCache:
                 f"{result.stdout}{result.stderr}"
             )
 
-    def _build(self, module: ModuleType, language: str, staging: Path) -> Path:
+    def _build(self, module: ModuleType, options: PyccelOptions, staging: Path) -> Path:
         """Run ``pyccel compile`` on copies of the module and its dependencies.
 
         The dependencies are copied under flat names (:func:`_flat_name`), with the
@@ -466,17 +516,15 @@ class PyccelCache:
         sources = staging / "src"
         sources.mkdir()
         output = staging / "build"
-        openmp = self._openmp_for(module)
-        flags = self.flags()
         dependencies = self.dependencies(module)
         for name, source in dependencies.items():
             flat = _flat_name(name)
             path = sources / f"{flat}.py"
             path.write_text(_rewrite_imports(source, name.rpartition(".")[0]))
-            self._run_pyccel(path, language, output, openmp, staging, flags)
+            self._run_pyccel(path, options, output, staging)
         path = sources / f"{stem}.py"
         path.write_text(_rewrite_imports(_source_path(module).read_text(), package))
-        self._run_pyccel(path, language, output, openmp, staging, flags)
+        self._run_pyccel(path, options, output, staging)
         for name in dependencies:
             extension = _extension_path(output, _flat_name(name))
             if extension is not None:
@@ -510,9 +558,11 @@ class PyccelCache:
         PermissionError
             If neither the cache nor the fallback directory is writable.
         """
-        language = language or self.language
+        options = self.options(module)
+        if language is not None:
+            options = replace(options, language=language)
         stem = module.__name__.rsplit(".", 1)[-1]
-        name = f"{stem}-{self.build_key(module, language)}"
+        name = f"{stem}-{self.build_key(module, options.language)}"
         roots = [self.cache_root(), self.fallback_root()]
         for root in roots:
             if (root / name).is_dir():
@@ -527,7 +577,7 @@ class PyccelCache:
             tempfile.mkdtemp(prefix=f".{stem}-", dir=target.parent)
         ).absolute()
         try:
-            build = self._build(module, language, staging)
+            build = self._build(module, options, staging)
             _check_importable(build, stem)
             try:
                 # Atomic, so concurrent builders never see a partial directory.

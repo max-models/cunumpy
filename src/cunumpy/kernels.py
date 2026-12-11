@@ -77,6 +77,7 @@ from cunumpy._kernel import (
 from cunumpy._kernel_package import KernelPackage, source_roots
 from cunumpy._metal_kernel import MetalKernel, metal_available, metal_in_use, use_metal
 from cunumpy._pyccel_cache import PyccelCache
+from cunumpy._pyccel_options import PyccelOptions
 from cunumpy._python_kernels import CupyJitKernel, NumbaCudaKernel
 
 __all__ = [
@@ -100,6 +101,7 @@ __all__ = [
     "NumbaCudaKernel",
     "PyccelCache",
     "PyccelKernel",
+    "PyccelOptions",
     "add_compile_arguments",
     "as_kernel_array",
     "compile_packages",
