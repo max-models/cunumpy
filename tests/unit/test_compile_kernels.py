@@ -222,9 +222,11 @@ def test_the_list_counts_the_kernels(registered):
     _write_package(registered / "src")
     status, out = _run("--list")
     assert status == 0
-    assert out == (
-        "cpkg (cpkg_compile.kernels): 3 kernels, 2 with compiled host versions, 0 with CUDA\n"
+    first, second = out.splitlines()
+    assert first == (
+        "cpkg (cpkg_compile.kernels): 3 kernels, 2 with compiled host versions, 0 with CUDA"
     )
+    assert second.startswith("  pyccel compile --language c; compiler ")
 
 
 def test_cuda_without_a_gpu(registered, monkeypatch):
