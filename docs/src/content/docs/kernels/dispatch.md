@@ -286,7 +286,47 @@ Python versions and the platform, so only the first run after an edit compiles:
   editing one of them rebuilds the kernel.
 
 `<NAME>` is the name in upper case with `-` and `.` replaced by `_` (pass
-`env_prefix=` to choose it). To build every kernel before a run, for example
+`env_prefix=` to choose it).
+
+#### Pyccel's options
+
+Every option of `pyccel compile` can be given, as on its command line:
+
+| from | for | example |
+|---|---|---|
+| `PyccelCache(..., pyccel_args=[...])`, `KernelPackage(..., pyccel_args=...)` | what a package's kernels need | `["--libs", "m"]` |
+| `CUNUMPY_PYCCEL_ARGS` | every package | `--compiler-config ~/pyccel/icx.json` |
+| `<NAME>_PYCCEL_ARGS` | one package | `--compiler-family LLVM --debug` |
+
+A later source wins for single-valued options (`--language`, the compiler,
+`--debug`); `--include`, `--libdir` and `--libs` accumulate, and `--flags` and
+`--wrapper-flags` are joined (`<NAME>_FLAGS` is appended to `--flags`). Within
+one source `--compiler-family` and `--compiler-config` exclude each other; a later
+source's choice replaces the earlier one. `--openmp` turns OpenMP on even with
+`<NAME>_OPENMP=0`.
+
+The options that change a build are part of the key: the language, the compiler
+family, the contents of the JSON configuration, the compiler and the first line
+of its `--version` (the configuration's `exec`, or the family's from `pyccel
+config export`; `mpi_exec` with `--mpi`), `--flags`, `--wrapper-flags`, the debug
+setting (`--debug`, `--no-debug` or `PYCCEL_DEBUG_MODE`), `--include`,
+`--libdir`, `--libs`, `--mpi` and OpenMP. A build with another compiler, or after
+a compiler upgrade, is therefore a new build. The output options (`-v`,
+`--developer-mode`, `--conda-warnings`, `--time-execution`) reach Pyccel but not
+the key. The headers in an `--include` directory are not keyed: clear
+`<NAME>_KERNEL_CACHE` after editing one.
+
+Options that give no importable extension are refused with the reason: `-x`,
+`-e`, `-t` (they stop before the build), `--output` (the cache sets it),
+`--export-compiler-config` and `--language python`. An unknown option, both a
+family and a configuration in one source, or a missing configuration file raise
+`ValueError` naming the variable. `cache.options()` returns the parsed
+`xp.kernels.PyccelOptions`, and `cunumpy compile --list` prints each package's
+command and compiler.
+
+For a compiler configuration or a family other than GNU, Pyccel builds its STC
+library with `meson` and `ninja` (`pip install meson ninja`) unless it finds one
+under `~/.pyccel/<family>/STC`. To build every kernel before a run, for example
 before starting MPI ranks, compile the catalog's host kernels:
 
 ```python

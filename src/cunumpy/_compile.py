@@ -15,6 +15,7 @@ compiles them at its first call; ``--cuda`` also compiles the CUDA kernels.
 from __future__ import annotations
 
 import argparse
+import importlib
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -22,6 +23,7 @@ from importlib.metadata import entry_points
 from typing import TextIO
 
 from cunumpy._dispatch import KernelCatalog
+from cunumpy._pyccel_options import PyccelOptions
 
 ENTRY_POINT_GROUP = "cunumpy.kernels"
 """The entry point group under which packages register their kernel folders."""
@@ -56,6 +58,23 @@ def _describe(results: dict[str, BaseException | None]) -> tuple[bool, str]:
     return False, "; ".join(
         f"{name}: {_first_line(error)}" for name, error in failed.items()
     )
+
+
+def _pyccel_options(package: str) -> PyccelOptions | None:
+    """Return the Pyccel options of a package's `KernelPackage`, if it has one.
+
+    Raises
+    ------
+    ValueError
+        If the options are invalid.
+    """
+    from cunumpy._kernel_package import KernelPackage
+
+    module = importlib.import_module(package)
+    for value in vars(module).values():
+        if isinstance(value, KernelPackage):
+            return value.cache.options()
+    return None
 
 
 def compile_packages(
@@ -122,6 +141,12 @@ def compile_packages(
                 f"FAILED {name}: cannot import {package}: {_first_line(error)}",
                 file=out,
             )
+            failed = True
+            continue
+        try:
+            _pyccel_options(package)
+        except ValueError as error:
+            print(f"FAILED {name}: pyccel options: {error}", file=out)
             failed = True
             continue
 
@@ -201,6 +226,14 @@ def list_packages(out: TextIO | None = None) -> int:
             f"versions, {len(catalog.with_cuda)} with CUDA",
             file=out,
         )
+        try:
+            options = _pyccel_options(package)
+        except ValueError as error:
+            print(f"  pyccel options: {error}", file=out)
+            status = 1
+            continue
+        if options is not None:
+            print(f"  {options.describe()}", file=out)
     return status
 
 

@@ -80,6 +80,10 @@ class KernelPackage:
         a component-major ``(ncomp, N)`` or ``(N,)`` marker array.
     threadgroup : int, optional
         Threads per threadgroup of the Metal kernels. Default 256.
+    pyccel_args : sequence of str, optional
+        ``pyccel compile`` arguments the package's kernels need (e.g.
+        ``["--libs", "m"]``), passed on to :class:`~cunumpy.kernels.PyccelCache`;
+        ``CUNUMPY_PYCCEL_ARGS`` and ``<PREFIX>_PYCCEL_ARGS`` come after them.
 
     Examples
     --------
@@ -114,10 +118,11 @@ class KernelPackage:
         block_size: int = 256,
         n_threads_from: str | Callable[[tuple[Any, ...]], int] = "last_axis",
         threadgroup: int = 256,
+        pyccel_args: Sequence[str] = (),
     ) -> None:
         self.name = name
         #: The on-disk build cache of the package's Pyccel kernels.
-        self.cache = PyccelCache(name, env_prefix=env_prefix)
+        self.cache = PyccelCache(name, env_prefix=env_prefix, pyccel_args=pyccel_args)
         #: The on-disk build cache of the package's C kernels (``<name>_c.c``).
         self.c_cache = CCache(name, env_prefix=env_prefix)
         self.host_suffix = host_suffix
