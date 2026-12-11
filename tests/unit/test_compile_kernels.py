@@ -104,6 +104,8 @@ def registered(tmp_path, monkeypatch):
     """Register ``cpkg`` (the package written by `_write_package`), with a fresh cache."""
     monkeypatch.syspath_prepend(str(tmp_path / "src"))
     monkeypatch.setenv("CPKG_COMPILE_KERNEL_CACHE", str(tmp_path / "cache"))
+    # serial builds: the macOS runners have no libomp for an OpenMP Pyccel build
+    monkeypatch.setenv("CPKG_COMPILE_OPENMP", "0")
     points = [EntryPoint("cpkg", "cpkg_compile.kernels", _compile.ENTRY_POINT_GROUP)]
     monkeypatch.setattr(_compile, "entry_points", lambda group: points)
     yield tmp_path
