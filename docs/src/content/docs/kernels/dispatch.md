@@ -287,12 +287,18 @@ Python versions and the platform, so only the first run after an edit compiles:
 
 `<NAME>` is the name in upper case with `-` and `.` replaced by `_` (pass
 `env_prefix=` to choose it). To build every kernel before a run, for example
-before starting MPI ranks, load the compiled version of each:
+before starting MPI ranks, compile the catalog's host kernels:
 
 ```python
-for name in catalog:
-    catalog[name].host_kernel.kernel.get("pyccel")
+results = catalog.compile_host(jobs=8)  # {"push": {"c": None, "pyccel": None}, ...}
 ```
+
+`Kernel.compile_host()` builds every compiled version a kernel has (C++, C and
+Pyccel; a kernel with a C version runs its Pyccel one for strided arrays, so both
+are built), not only the one a call would select; it returns the error of each
+version that fails instead of raising. From the shell, `cunumpy compile` does
+this for every installed package (see "Compiling every package ahead of the
+first call" below).
 
 Packages that compile their kernels at install time with the `pyccel` command
 do not need `compile_host`: the compiled modules are imported like the Python
@@ -362,6 +368,48 @@ kernel = KERNEL_PACKAGE.from_folder(
     __name__, include_dirs=xp.kernels.source_roots("my_sim", "other_pkg")
 )
 ```
+
+### Compiling every package ahead of the first call
+
+A package with kernel folders registers the package that holds them under the
+entry point group `cunumpy.kernels`, in its `pyproject.toml`:
+
+```toml
+[project.entry-points."cunumpy.kernels"]
+my-sim = "my_sim.kernels"
+```
+
+`cunumpy compile` then builds the host kernels of every registered package that
+is installed, one line per kernel, so that no test or run compiles them at its
+first call (e.g. once on a new machine, or after an upgrade of Pyccel or NumPy):
+
+```console
+$ cunumpy compile --list
+my-sim (my_sim.kernels): 12 kernels, 12 with compiled host versions, 9 with CUDA
+$ cunumpy compile              # every registered package; or: cunumpy compile my-sim
+ok     my-sim.push: c, pyccel
+FAILED my-sim.sort: pyccel: RuntimeError: pyccel compile failed ...
+ok     my-sim.plain: nothing to compile
+my-sim: 12 kernels in 41.3 s
+```
+
+- `KernelCatalog.from_kernel_folders("my_sim.kernels")` collects the kernels:
+  the `Kernel` defined in each folder's `__init__.py`, with that folder's
+  options; a `tests` subpackage is skipped.
+- The builds go to the package's caches (`~/.cache/<name>/kernels`), keyed as
+  above: `<NAME>_FLAGS`, `<NAME>_C_FLAGS` and `<NAME>_OPENMP` apply as at a
+  call, so set them the same way for the compile and for the runs. A second
+  `cunumpy compile` loads every build from the cache.
+- `--jobs N` compiles N kernels at a time (default: the number of CPUs);
+  `--cuda` also compiles the CUDA kernels (`compile_all()`, needs CuPy and a
+  GPU). Metal kernels build at run time on macOS and are not compiled.
+- The exit status is 1 if a kernel failed to compile or a package did not
+  import (the others are still compiled), 2 for an unknown package name or
+  `--cuda` without a GPU. A package's own command can reuse the arguments with
+  `xp.kernels.add_compile_arguments(parser)` and run them with
+  `xp.kernels.run_compile(args)`.
+- A newly added entry point is seen after the package is installed again
+  (`pip install -e .`): entry points are package metadata.
 
 ## Choosing the kernel by where the arrays are
 

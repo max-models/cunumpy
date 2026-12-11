@@ -26,9 +26,12 @@ import ast
 import importlib
 import importlib.util
 import inspect
+import os
+import pkgutil
 import sys
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -903,6 +906,29 @@ class Kernel:
             return kernel.resolve(*args)
         return kernel
 
+    def compile_host(self) -> dict[str, BaseException | None]:
+        """Compile the host kernels now: every compiled version, not only the selected one.
+
+        The C++, C and Pyccel versions the kernel has are built (or loaded from
+        their caches); NumPy, numba and Python versions need no build. A
+        failure is returned, not raised, and the kernel still falls back at a
+        call as before.
+
+        Returns
+        -------
+        dict of str to Exception or None
+            By implementation name (``"cpp"``, ``"c"``, ``"pyccel"``), None if
+            it was built, else the error; empty if the kernel has nothing to
+            compile.
+        """
+        host = self._host_kernel.kernel
+        if isinstance(host, HostImplementations):
+            return host.compile()
+        if isinstance(host, CompiledHostKernel):
+            host.build()
+            return {"pyccel": host.error}
+        return {}
+
     def compile(self) -> bool:
         """Compile the device kernels now, if there are any.
 
@@ -1151,6 +1177,44 @@ class KernelCatalog(Mapping):
             )
         return cls(kernels)
 
+    @classmethod
+    def from_kernel_folders(cls, package: str) -> KernelCatalog:
+        """Collect the kernels a package's kernel folders already built.
+
+        Imports every subpackage of `package` (``picnic.kernels`` for
+        ``picnic/kernels/<name>/__init__.py``) and takes the
+        :class:`~cunumpy.kernels.Kernel` objects defined there, as
+        :meth:`KernelPackage.from_folder <cunumpy.kernels.KernelPackage.from_folder>`
+        made them (``kernel = KERNEL_PACKAGE.from_folder(__name__)``), so they
+        keep their folder's options. Subpackages named ``tests`` are skipped.
+
+        Parameters
+        ----------
+        package : str
+            Dotted name of the package that holds the kernel folders.
+
+        Returns
+        -------
+        KernelCatalog
+            The kernels, by folder name (``<folder>.<attribute>`` for a folder
+            with several).
+        """
+        module = importlib.import_module(package)
+        kernels: dict[str, Kernel] = {}
+        for info in sorted(pkgutil.iter_modules(module.__path__), key=lambda i: i.name):
+            if not info.ispkg or info.name == "tests":
+                continue
+            folder = importlib.import_module(f"{package}.{info.name}")
+            found = [
+                (attribute, value)
+                for attribute, value in vars(folder).items()
+                if isinstance(value, Kernel)
+            ]
+            for attribute, value in found:
+                name = info.name if len(found) == 1 else f"{info.name}.{attribute}"
+                kernels[name] = value
+        return cls(kernels)
+
     def register(self, kernel: Kernel, name: str | None = None) -> Kernel:
         """Add a kernel to the catalog.
 
@@ -1288,6 +1352,59 @@ class KernelCatalog(Mapping):
             },
             jobs,
         )
+
+    def compile_host(
+        self,
+        jobs: int | None = 1,
+        *,
+        on_result: Callable[[str, dict[str, BaseException | None]], None] | None = None,
+    ) -> dict[str, dict[str, BaseException | None]]:
+        """Compile the host kernels of the catalog now (see :meth:`Kernel.compile_host`).
+
+        Every kernel is compiled even if others fail. The builds run in
+        subprocesses (``pyccel compile``, the C compiler), so `jobs` threads
+        compile `jobs` kernels at a time.
+
+        Parameters
+        ----------
+        jobs : int or None, optional
+            Number of kernels compiled at a time; None uses the number of CPUs.
+        on_result : callable, optional
+            Called with the kernel name and its result as each kernel finishes
+            (in the calling thread), e.g. to report progress.
+
+        Returns
+        -------
+        dict
+            For each kernel name, the result of :meth:`Kernel.compile_host`.
+
+        Raises
+        ------
+        ValueError
+            If `jobs` is not positive.
+        """
+        if jobs is None:
+            jobs = os.cpu_count() or 1
+        if jobs < 1:
+            raise ValueError(f"jobs must be positive or None, got {jobs}")
+        results: dict[str, dict[str, BaseException | None]] = {}
+        if jobs == 1 or len(self._kernels) <= 1:
+            for name, kernel in self._kernels.items():
+                results[name] = kernel.compile_host()
+                if on_result is not None:
+                    on_result(name, results[name])
+            return results
+        with ThreadPoolExecutor(max_workers=min(jobs, len(self._kernels))) as pool:
+            futures = {
+                pool.submit(kernel.compile_host): name
+                for name, kernel in self._kernels.items()
+            }
+            for future in as_completed(futures):
+                name = futures[future]
+                results[name] = future.result()
+                if on_result is not None:
+                    on_result(name, results[name])
+        return {name: results[name] for name in self._kernels}
 
     def __getitem__(self, name: str) -> Kernel:
         return self._kernels[name]

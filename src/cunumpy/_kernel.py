@@ -504,6 +504,12 @@ HOST_IMPLEMENTATIONS = ("cpp", "c", "pyccel", "numba", "numpy", "python")
 :class:`~cunumpy.kernels.HostImplementations`.
 """
 
+COMPILED_HOST_IMPLEMENTATIONS = ("cpp", "c", "pyccel")
+"""The host implementations that are built ahead of a call (by
+:meth:`HostImplementations.compile <cunumpy.kernels.HostImplementations.compile>`):
+numba compiles at each call signature and is left out.
+"""
+
 
 def _check_implementation(name: str | None) -> str | None:
     if name is not None and name not in HOST_IMPLEMENTATIONS:
@@ -784,6 +790,42 @@ class HostImplementations:
     def names(self) -> tuple[str, ...]:
         """The implementations this kernel has, loaded or not."""
         return tuple(name for name in HOST_IMPLEMENTATIONS if name in self._loaders)
+
+    @property
+    def compiled_names(self) -> tuple[str, ...]:  # numpydoc ignore=RT01
+        """The implementations built by a compiler: ``"cpp"``, ``"c"``, ``"pyccel"``.
+
+        Those the kernel has; a ``"pyccel"`` entry that only runs the Python
+        function (a kernel folder built without `compile_host`) is left out.
+        """
+        python = self._loaders["python"]
+        return tuple(
+            name
+            for name in COMPILED_HOST_IMPLEMENTATIONS
+            if name in self._loaders and self._loaders[name] is not python
+        )
+
+    def compile(self) -> dict[str, BaseException | None]:
+        """Build every compiled implementation now, not only the selected one.
+
+        A kernel with a C version runs its Pyccel version for strided arrays, so
+        both are built; a failure is recorded in `errors` and returned, not raised.
+
+        Returns
+        -------
+        dict of str to Exception or None
+            For each of :attr:`compiled_names`, None if it was built (or loaded
+            from a cache), else the error.
+        """
+        results: dict[str, BaseException | None] = {}
+        for name in self.compiled_names:
+            try:
+                self.get(name)
+            except LookupError as error:
+                results[name] = error.__cause__ or error
+            else:
+                results[name] = None
+        return results
 
     @property
     def python(self) -> Callable[..., Any]:

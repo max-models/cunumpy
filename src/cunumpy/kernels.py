@@ -40,6 +40,13 @@ mode) in :mod:`cunumpy.cuda`, and the pytest helpers for kernel pairs in
 """
 
 from cunumpy._c_kernels import CCache
+from cunumpy._compile import (
+    ENTRY_POINT_GROUP,
+    add_compile_arguments,
+    compile_packages,
+    registered_kernel_packages,
+    run_compile,
+)
 from cunumpy._cuda_kernel import (
     BoundLaunch,
     CudaKernel,
@@ -49,6 +56,7 @@ from cunumpy._cuda_kernel import (
 from cunumpy._dispatch import Kernel, KernelCatalog
 from cunumpy._fusion import fuse
 from cunumpy._kernel import (
+    COMPILED_HOST_IMPLEMENTATIONS,
     DEVICE_IMPLEMENTATIONS,
     DEVICE_KERNEL_ORDER,
     HOST_IMPLEMENTATIONS,
@@ -72,8 +80,10 @@ from cunumpy._pyccel_cache import PyccelCache
 from cunumpy._python_kernels import CupyJitKernel, NumbaCudaKernel
 
 __all__ = [
+    "COMPILED_HOST_IMPLEMENTATIONS",
     "DEVICE_IMPLEMENTATIONS",
     "DEVICE_KERNEL_ORDER",
+    "ENTRY_POINT_GROUP",
     "HOST_IMPLEMENTATIONS",
     "BoundLaunch",
     "CCache",
@@ -90,7 +100,9 @@ __all__ = [
     "NumbaCudaKernel",
     "PyccelCache",
     "PyccelKernel",
+    "add_compile_arguments",
     "as_kernel_array",
+    "compile_packages",
     "fuse",
     "get_device_kernel_implementation",
     "get_host_kernel_implementation",
@@ -99,6 +111,8 @@ __all__ = [
     "metal_available",
     "metal_in_use",
     "outputs_from_annotations",
+    "registered_kernel_packages",
+    "run_compile",
     "set_device_kernel_implementation",
     "set_host_kernel_implementation",
     "source_roots",
