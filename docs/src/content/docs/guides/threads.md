@@ -38,10 +38,11 @@ since a BLAS loaded later starts with all cores.
 - A BLAS whose own variable is set keeps its count: `OPENBLAS_NUM_THREADS` (or
   `GOTO_NUM_THREADS`), `MKL_NUM_THREADS`, `BLIS_NUM_THREADS`
   (`xp.threads.BLAS_THREAD_ENV_VARS`). An MKL setting does not exempt OpenBLAS.
-- The OpenMP pool is never changed. Set it with `OMP_NUM_THREADS`: under MPI, the
+- The OpenMP pool is not changed. Set it with `OMP_NUM_THREADS`: under MPI, the
   cores per rank, with the ranks bound to them
   (`mpirun --map-by slot:PE=<threads> --bind-to core`, or
-  `srun --cpus-per-task=<threads>`).
+  `srun --cpus-per-task=<threads>`); while running, with `set_openmp_threads`
+  (below).
 - A BLAS built with OpenMP shares the OpenMP pool; it is left alone, with a
   warning, so that the kernels keep their threads.
 - Without threadpoolctl, or without a BLAS it can control (Apple's Accelerate),
@@ -59,6 +60,51 @@ with xp.threads.blas_threads(1):
 
 `limit_blas_threads(n)` sets the BLAS pools and returns their former counts, and
 `restore_blas_threads(previous)` gives them back.
+
+## Little work: one OpenMP thread
+
+Every `#$ omp parallel` region of a compiled kernel starts on all the threads of
+the pool and waits for the slowest. For a loop over a few thousand markers that
+costs more than the loop itself, and on a CPU with performance and efficiency
+cores the slow cores set the pace. Measured on a Core Ultra 7 255HX (8 + 12
+cores), a 1D particle step (picnic, a slab with injection, one rank), in ms per
+step:
+
+| markers | 1 thread | 4 threads | 20 threads |
+| ---: | ---: | ---: | ---: |
+| 330 | 0.26 | 0.34 | 1.18 |
+| 4 000 | 0.34 | 0.45 | 1.28 |
+| 29 000 | 0.53 | 0.66 | 2.15 |
+| 159 000 | 1.42 | 1.28 | 1.93 |
+
+The kernels read the thread count at each region (`omp_get_max_threads()`), so
+it can be changed while running, for every package at once and without
+rebuilding:
+
+```python
+import cunumpy as xp
+
+previous = xp.threads.set_openmp_threads(1)  # None if no kernel is loaded yet
+...  # small steps
+xp.threads.set_openmp_threads(previous)  # the pool again
+xp.threads.openmp_threads()  # what the next region gets
+```
+
+- It overrides `OMP_NUM_THREADS` for the rest of the process. An application
+  that decides by itself (picnic's `Simulation` does, from the markers per rank)
+  should leave a set `OMP_NUM_THREADS` alone: that is the user's choice.
+- It sets the pool of the calling thread (OpenMP's `nthreads-var`): call it from
+  the thread that runs the kernels.
+- Each MPI rank sets its own pool; nothing is collective, and ranks with
+  different work may run different counts.
+- It sets the runtimes loaded at the call (a scan through threadpoolctl, about
+  0.2 ms); before the first kernel has loaded one it returns `None` and changes
+  nothing. A process often has two: LLVM's `libomp` from one package and GCC's
+  `libgomp` from the Pyccel kernels, each loaded with the first kernel that
+  needs it. A runtime loaded after the call starts on all cores, so call it
+  again after the first step and now and then: in the slab above, setting one
+  thread after the first step missed `libgomp`, loaded at the second, and the
+  step took twice as long as with `OMP_NUM_THREADS=1`.
 
 ## What a process has: `thread_report`
 

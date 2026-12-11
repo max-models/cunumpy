@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `cunumpy.threads.set_openmp_threads` and `openmp_threads`: set and read the threads of the
+  loaded OpenMP runtimes while running, so that an application runs its kernels on one thread
+  while its work is small. Starting a parallel region over all cores costs more than a short
+  loop: a 1D particle step of 330 markers took 1.18 ms on 20 threads and 0.26 ms on one, and 20
+  threads stayed slower up to 159 000 markers (Core Ultra 7 255HX).
 - Generic C and C++ host kernels take a Pyccel `TypeVar` constrained to element types
   (`S = TypeVar("S", "float32", "float64")`), indexed with each array's rank (`x: "S[:]"`,
   `field: "S[:,:]"`) or annotating a scalar: every parameter takes the same element type,
