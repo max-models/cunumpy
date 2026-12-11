@@ -406,7 +406,8 @@ my-sim: 12 kernels in 41.3 s
 - The exit status is 1 if a kernel failed to compile or a package did not
   import (the others are still compiled), 2 for an unknown package name or
   `--cuda` without a GPU. A package's own command can reuse the arguments with
-  `cunumpy._compile.add_compile_arguments` and `run_compile`.
+  `xp.kernels.add_compile_arguments(parser)` and run them with
+  `xp.kernels.run_compile(args)`.
 - A newly added entry point is seen after the package is installed again
   (`pip install -e .`): entry points are package metadata.
 

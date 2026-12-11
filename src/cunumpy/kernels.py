@@ -42,8 +42,10 @@ mode) in :mod:`cunumpy.cuda`, and the pytest helpers for kernel pairs in
 from cunumpy._c_kernels import CCache
 from cunumpy._compile import (
     ENTRY_POINT_GROUP,
+    add_compile_arguments,
     compile_packages,
     registered_kernel_packages,
+    run_compile,
 )
 from cunumpy._cuda_kernel import (
     BoundLaunch,
@@ -98,6 +100,7 @@ __all__ = [
     "NumbaCudaKernel",
     "PyccelCache",
     "PyccelKernel",
+    "add_compile_arguments",
     "as_kernel_array",
     "compile_packages",
     "fuse",
@@ -109,6 +112,7 @@ __all__ = [
     "metal_in_use",
     "outputs_from_annotations",
     "registered_kernel_packages",
+    "run_compile",
     "set_device_kernel_implementation",
     "set_host_kernel_implementation",
     "source_roots",
