@@ -49,6 +49,7 @@ optional-dependencies.torch = [ "torch" ]
 optional-dependencies.test = [ "coverage", "pytest", "scipy" ]
 optional-dependencies.test-compiled = [ "cunumpy[test]", "pyccel" ]
 urls."Source" = "https://github.com/max-models/cunumpy"
+scripts.cunumpy = "cunumpy._compile:main"
 
 [project.entry-points."scope_profiler.opt_in_tags"]
 cunumpy = "cunumpy"
