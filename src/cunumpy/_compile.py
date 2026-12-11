@@ -281,7 +281,3 @@ def main(argv: Sequence[str] | None = None) -> int:
     handlers: dict[str, Callable[[argparse.Namespace], int]] = {"compile": run_compile}
     args = parser.parse_args(argv)
     return handlers[args.command](args)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

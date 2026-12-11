@@ -321,3 +321,10 @@ def test_a_single_kernel_needs_no_thread():
 def test_main_accepts_one_job(registered, capsys):
     _write_package(registered / "src")
     assert _compile.main(["compile", "--list", "--jobs", "1"]) == 0
+
+
+def test_two_kernels_two_jobs_use_threads():
+    catalog, threads = _recording_catalog(2)
+    catalog.compile_host(2)
+    assert len(threads) == 2
+    assert threading.get_ident() not in threads
