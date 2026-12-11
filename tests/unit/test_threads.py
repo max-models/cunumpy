@@ -222,3 +222,73 @@ def test_command_line_prints_the_report(capsys, blas, no_blas_env):
     assert "blas" in out
     threads.main(["--json"])
     assert json.loads(capsys.readouterr().out)["cores"] >= 1
+
+
+@pytest.fixture
+def openmp(monkeypatch):
+    """libgomp loaded and seen by threadpoolctl; the OpenMP threads restored afterwards.
+
+    Other OpenMP runtimes may be loaded too (LLVM's libomp by another library):
+    the counts are set through `set_openmp_threads`, which sets all of them, and
+    read from libgomp, which runs the Pyccel kernels built with GCC.
+    """
+    path = ctypes.util.find_library("gomp")
+    if path is None:
+        pytest.skip("no libgomp")
+    gomp = ctypes.CDLL(path)
+    if threads.openmp_threads() is None:
+        pytest.skip("threadpoolctl does not see the OpenMP runtime")
+    before = threads.openmp_threads()
+    yield gomp
+    threads.set_openmp_threads(before)
+
+
+def test_set_openmp_threads_sets_what_the_kernels_read(openmp):
+    threads.set_openmp_threads(3)
+    assert openmp.omp_get_max_threads() == 3
+    assert threads.set_openmp_threads(1) == 3
+    # omp_get_max_threads() is what a kernel's parallel region uses
+    assert openmp.omp_get_max_threads() == 1
+    assert threads.openmp_threads() == 1
+    assert threads.set_openmp_threads(2) == 1
+    assert openmp.omp_get_max_threads() == 2
+
+
+def test_openmp_threads_reads_the_runtime(openmp):
+    threads.set_openmp_threads(2)
+    assert threads.openmp_threads() == 2
+
+
+def test_the_largest_count_of_the_runtimes_is_reported(openmp):
+    """With several runtimes loaded the former count is the largest of them."""
+    if len(threads._openmp_libs()) < 2:
+        pytest.skip("one OpenMP runtime loaded")
+    threads.set_openmp_threads(2)
+    openmp.omp_set_num_threads(5)  # libgomp alone
+    assert threads.openmp_threads() == 5
+    assert threads.set_openmp_threads(1) == 5
+
+
+def test_without_an_openmp_runtime_nothing_changes(monkeypatch):
+    monkeypatch.setattr(threads, "_threadpoolctl", lambda: None)
+    assert threads.openmp_threads() is None
+    assert threads.set_openmp_threads(1) is None
+
+
+def test_a_runtime_loaded_later_is_found(monkeypatch):
+    """Every call looks at the loaded libraries again."""
+    monkeypatch.setattr(threads, "_threadpoolctl", lambda: None)
+    assert threads.openmp_threads() is None
+    monkeypatch.undo()
+    path = ctypes.util.find_library("gomp")
+    if path is None:
+        pytest.skip("no libgomp")
+    ctypes.CDLL(path)
+    if not [p for p in threads.thread_pools() if p.user_api == "openmp"]:
+        pytest.skip("threadpoolctl does not see the OpenMP runtime")
+    assert threads.openmp_threads() is not None
+
+
+def test_set_openmp_threads_rejects_zero_threads():
+    with pytest.raises(ValueError, match="at least 1"):
+        threads.set_openmp_threads(0)

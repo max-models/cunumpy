@@ -22,8 +22,12 @@ metadata of a benchmark::
     report.as_dict()     # cores, ranks per node, OpenMP and BLAS threads, env
 
 :func:`limit_blas_threads` and the context manager :func:`blas_threads` set the
-BLAS pools alone. The OpenMP pool is never changed: set it with
-``OMP_NUM_THREADS`` (under MPI, the cores per rank). See :doc:`/guides/threads`.
+BLAS pools alone; none of these change the OpenMP pool. Set that with
+``OMP_NUM_THREADS`` (under MPI, the cores per rank), or while running with
+:func:`set_openmp_threads`: an application that knows its work is small runs its
+kernels on one thread, since starting a parallel region over all cores costs
+more than a small loop (a 1D particle step of a few thousand markers took four
+times longer on 20 threads than on one). See :doc:`/guides/threads`.
 
 The pools are found with threadpoolctl; without it (or without a BLAS it can
 control, such as Apple's Accelerate) the functions change nothing and say so.
@@ -48,8 +52,10 @@ __all__ = [
     "blas_threads",
     "configure_threads",
     "limit_blas_threads",
+    "openmp_threads",
     "ranks_per_node",
     "restore_blas_threads",
+    "set_openmp_threads",
     "thread_pools",
     "thread_report",
 ]
@@ -346,6 +352,95 @@ def blas_threads(
         yield previous
     finally:
         restore_blas_threads(previous)
+
+
+def _openmp_libs() -> list[Any]:
+    """Return the controllers of the loaded OpenMP runtimes (empty if none is loaded yet).
+
+    The loaded libraries are scanned at every call (about 0.2 ms): a process often
+    loads a second runtime later, e.g. LLVM's libomp with one package and GCC's
+    libgomp with the first Pyccel kernel of another, and a list kept from an
+    earlier call would miss it.
+    """
+    threadpoolctl = _threadpoolctl()
+    if threadpoolctl is None:
+        return []
+    return [
+        lib
+        for lib in threadpoolctl.ThreadpoolController().lib_controllers
+        if lib.user_api == "openmp"
+    ]
+
+
+def openmp_threads() -> int | None:
+    """Return the threads the next OpenMP parallel region gets, or None without a runtime.
+
+    This is ``omp_get_max_threads()`` of the loaded OpenMP runtimes (the largest, if
+    there are several), the count a compiled kernel's ``#$ omp parallel`` uses.
+
+    Returns
+    -------
+    int or None
+        The thread count, or None if no OpenMP runtime is loaded yet (the kernels of
+        a package are loaded on their first call) or threadpoolctl is missing.
+    """
+    libs = _openmp_libs()
+    if not libs:
+        return None
+    return max(int(lib.get_num_threads()) for lib in libs)
+
+
+def set_openmp_threads(num_threads: int) -> int | None:
+    """Set the threads of every loaded OpenMP runtime; return the former count.
+
+    The compiled kernels read the count at every parallel region
+    (``omp_get_max_threads()``), so the change applies from their next call, in every
+    package, without rebuilding them. Use it for work too small to share: starting a
+    region over all cores costs some ten microseconds and more on a hybrid CPU, which
+    a loop over a few thousand markers does not pay back. Under MPI each rank sets its
+    own pool; no collective is involved.
+
+    The setting is that of the calling thread (OpenMP's ``nthreads-var``): call it from
+    the thread that runs the kernels. It overrides ``OMP_NUM_THREADS`` for the rest of
+    the process; an application that respects the user's setting checks the variable
+    first. It sets the runtimes loaded now, found through threadpoolctl (a scan of the
+    loaded libraries, about 0.2 ms); a runtime loaded later, with a kernel called for
+    the first time, starts with its own default. Several runtimes are common (LLVM's
+    libomp and GCC's libgomp, from different packages): call it again after the first
+    step of a run, and every so often, to reach them all.
+
+    ```python
+    previous = xp.threads.set_openmp_threads(1)   # a small run: one thread
+    ...
+    if previous is not None:
+        xp.threads.set_openmp_threads(previous)   # back to the pool
+    ```
+
+    Parameters
+    ----------
+    num_threads : int
+        The threads of the following parallel regions, at least 1.
+
+    Returns
+    -------
+    int or None
+        The former count (see :func:`openmp_threads`), or None if no OpenMP runtime
+        is loaded yet, in which case nothing changed.
+
+    Raises
+    ------
+    ValueError
+        If ``num_threads`` is less than 1.
+    """
+    if num_threads < 1:
+        raise ValueError(f"num_threads must be at least 1, got {num_threads}")
+    libs = _openmp_libs()
+    if not libs:
+        return None
+    previous = max(int(lib.get_num_threads()) for lib in libs)
+    for lib in libs:
+        lib.set_num_threads(int(num_threads))
+    return previous
 
 
 def _bound(cores: int, ranks: int) -> bool:
