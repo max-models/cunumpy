@@ -358,3 +358,17 @@ def test_the_help_describes_the_command(capsys):
     with pytest.raises(SystemExit):
         _compile.main(["compile", "--help"])
     assert "Compile the kernels of the installed packages" in capsys.readouterr().out
+
+
+def test_the_result_is_the_build_error_not_the_lookup():
+    def python():
+        return lambda x: None
+
+    def fails():
+        raise RuntimeError("compiler crashed")
+
+    host = xp.kernels.HostImplementations("k", {"python": python, "c": fails})
+    result = host.compile()
+    assert list(result) == ["c"]
+    assert isinstance(result["c"], RuntimeError)
+    assert str(result["c"]) == "compiler crashed"
