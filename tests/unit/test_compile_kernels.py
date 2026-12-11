@@ -5,6 +5,7 @@ import io
 import shutil
 import sys
 import textwrap
+import threading
 from importlib.metadata import EntryPoint
 
 import pytest
@@ -267,3 +268,56 @@ def test_a_compiled_host_kernel_reports_its_error():
     result = kernel.compile_host()
     assert list(result) == ["pyccel"]
     assert isinstance(result["pyccel"], RuntimeError)
+
+
+def _recording_catalog(count):
+    """A catalog of `count` kernels whose compiler records the thread it runs in."""
+    threads = []
+
+    def record(module):
+        threads.append(threading.get_ident())
+        raise RuntimeError("recorded")
+
+    kernels = {
+        f"k{i}": xp.kernels.Kernel(
+            xp.kernels.PyccelKernel(
+                xp.kernels.CompiledHostKernel("json", "dumps", record)
+            ),
+            name=f"k{i}",
+            missing_cuda="fallback",
+        )
+        for i in range(count)
+    }
+    return xp.kernels.KernelCatalog(kernels), threads
+
+
+def test_one_job_compiles_in_the_calling_thread():
+    catalog, threads = _recording_catalog(3)
+    seen = []
+    results = catalog.compile_host(on_result=lambda name, result: seen.append(name))
+    assert seen == ["k0", "k1", "k2"]
+    assert list(results) == ["k0", "k1", "k2"]
+    assert threads == [threading.get_ident()] * 3
+
+
+def test_several_jobs_compile_in_threads():
+    catalog, threads = _recording_catalog(3)
+    seen = []
+    results = catalog.compile_host(3, on_result=lambda name, result: seen.append(name))
+    assert sorted(seen) == ["k0", "k1", "k2"]
+    assert list(results) == ["k0", "k1", "k2"]
+    assert all(
+        isinstance(result["pyccel"], RuntimeError) for result in results.values()
+    )
+    assert threading.get_ident() not in threads
+
+
+def test_a_single_kernel_needs_no_thread():
+    catalog, threads = _recording_catalog(1)
+    catalog.compile_host(4)
+    assert threads == [threading.get_ident()]
+
+
+def test_main_accepts_one_job(registered, capsys):
+    _write_package(registered / "src")
+    assert _compile.main(["compile", "--list", "--jobs", "1"]) == 0
