@@ -75,15 +75,10 @@ def _parser() -> _Parser:
 def _join_flag_values(args: Sequence[str]) -> list[str]:
     """Write ``--flags X`` as ``--flags=X``, so a value starting with ``-`` is not an option."""
     joined: list[str] = []
-    args = list(args)
-    i = 0
-    while i < len(args):
-        if args[i] in ("--flags", "--wrapper-flags") and i + 1 < len(args):
-            joined.append(f"{args[i]}={args[i + 1]}")
-            i += 2
-        else:
-            joined.append(args[i])
-            i += 1
+    rest = iter(args)
+    for arg in rest:
+        value = next(rest, None) if arg in ("--flags", "--wrapper-flags") else None
+        joined.append(arg if value is None else f"{arg}={value}")
     return joined
 
 
