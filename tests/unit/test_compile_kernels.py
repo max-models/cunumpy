@@ -2,6 +2,7 @@
 
 import importlib
 import io
+import re
 import shutil
 import sys
 import textwrap
@@ -328,3 +329,32 @@ def test_two_kernels_two_jobs_use_threads():
     catalog.compile_host(2)
     assert len(threads) == 2
     assert threading.get_ident() not in threads
+
+
+def test_all_cpus_by_default(monkeypatch):
+    import cunumpy._dispatch
+
+    monkeypatch.setattr(cunumpy._dispatch.os, "cpu_count", lambda: 4)
+    catalog, threads = _recording_catalog(3)
+    catalog.compile_host(None)
+    assert threading.get_ident() not in threads
+    monkeypatch.setattr(cunumpy._dispatch.os, "cpu_count", lambda: None)
+    catalog, threads = _recording_catalog(3)
+    catalog.compile_host(None)
+    assert threads == [threading.get_ident()] * 3
+
+
+def test_the_package_line_gives_the_time(registered):
+    _write_package(registered / "src")
+    with xp.kernels.use_host_kernel_implementation("python"):
+        out = io.StringIO()
+        _compile.compile_packages(["cpkg"], jobs=1, out=out)
+    seconds = re.search(r"cpkg: 3 kernels in ([0-9.]+) s", out.getvalue())
+    assert seconds is not None, out.getvalue()
+    assert 0 <= float(seconds.group(1)) < 3600
+
+
+def test_the_help_describes_the_command(capsys):
+    with pytest.raises(SystemExit):
+        _compile.main(["compile", "--help"])
+    assert "Compile the kernels of the installed packages" in capsys.readouterr().out
