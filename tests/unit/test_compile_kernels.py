@@ -219,6 +219,7 @@ def test_no_registered_package(monkeypatch):
 
 
 def test_the_list_counts_the_kernels(registered):
+    pytest.importorskip("pyccel")  # the key holds the compiler's identity
     _write_package(registered / "src")
     status, out = _run("--list")
     assert status == 0
@@ -248,6 +249,7 @@ def test_jobs_must_be_positive(registered, capsys):
 
 
 def test_main_lists(registered, capsys):
+    pytest.importorskip("pyccel")  # the key holds the compiler's identity
     _write_package(registered / "src")
     assert _compile.main(["compile", "--list"]) == 0
     assert "cpkg (cpkg_compile.kernels): 3 kernels" in capsys.readouterr().out
@@ -324,6 +326,7 @@ def test_a_single_kernel_needs_no_thread():
 
 
 def test_main_accepts_one_job(registered, capsys):
+    pytest.importorskip("pyccel")  # the key holds the compiler's identity
     _write_package(registered / "src")
     assert _compile.main(["compile", "--list", "--jobs", "1"]) == 0
 
