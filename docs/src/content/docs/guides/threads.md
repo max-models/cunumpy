@@ -106,6 +106,27 @@ xp.threads.openmp_threads()  # what the next region gets
   thread after the first step missed `libgomp`, loaded at the second, and the
   step took twice as long as with `OMP_NUM_THREADS=1`.
 
+## Idle threads: `GOMP_SPINCOUNT`
+
+GCC's `libgomp`, which runs the compiled kernels, lets its threads spin for
+about 300 000 iterations after a parallel region (well under a millisecond),
+then puts them to sleep. A simulation step runs a few kernels with Python in
+between (0.3 to 1 ms), so each kernel used to start by waking threads on cores
+that had dropped into deep idle states and lower clocks. `import cunumpy`
+therefore sets `GOMP_SPINCOUNT=10000000` (tens of milliseconds of spinning,
+then sleep) unless `OMP_WAIT_POLICY` or `GOMP_SPINCOUNT` is already set; it
+must come before the first kernel loads `libgomp`, which reads it once.
+
+| picnic `slab_3d`, float32, Core Ultra 7 255HX | default spin | `GOMP_SPINCOUNT=10000000` |
+|---|---:|---:|
+| step on 8 threads | 5.8 ms | 3.6 ms |
+| step on 20 threads | 7.9 ms | 3.5 ms |
+| push on 8 threads | 1.37 ms | 0.84 ms |
+| `E = -grad(phi)`, 34k nodes, 8 threads | 0.28 ms | 0.02 ms |
+
+To give the cores back between steps (a shared node, a laptop on battery), set
+`OMP_WAIT_POLICY=passive` before starting Python.
+
 ## What a process has: `thread_report`
 
 `xp.threads.thread_report(comm)` returns a `ThreadReport`: the cores of the

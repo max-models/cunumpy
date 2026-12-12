@@ -12,6 +12,10 @@ active backend is NumPy or CuPy (prefer :func:`get_backend` for the name).
 """
 
 # cunumpy/__init__.py
+# first: an OpenMP runtime reads how long its threads spin once, when it loads
+from cunumpy import _openmp_env  # noqa: F401
+
+# isort: split
 import re as _re
 from importlib.metadata import PackageNotFoundError, version
 

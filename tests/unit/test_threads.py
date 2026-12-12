@@ -292,3 +292,38 @@ def test_a_runtime_loaded_later_is_found(monkeypatch):
 def test_set_openmp_threads_rejects_zero_threads():
     with pytest.raises(ValueError, match="at least 1"):
         threads.set_openmp_threads(0)
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        ({}, "10000000"),
+        ({"GOMP_SPINCOUNT": "5"}, "5"),
+        ({"OMP_WAIT_POLICY": "passive"}, None),
+    ],
+)
+def test_import_sets_the_spin_of_idle_openmp_threads_unless_configured(
+    environment, expected
+):
+    import os
+    import subprocess
+    import sys
+
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("GOMP_SPINCOUNT", "OMP_WAIT_POLICY")
+    }
+    env.update(environment)
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os, cunumpy; print(os.environ.get('GOMP_SPINCOUNT'))",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()[-1]
+    assert out == str(expected)
