@@ -40,7 +40,8 @@ def _clean_env(monkeypatch):
 
 @pytest.fixture
 def module(tmp_path, monkeypatch):
-    """A module ``opts_kernel`` with one Pyccel kernel."""
+    """A module ``opts_kernel`` with one Pyccel kernel; its key needs Pyccel installed."""
+    pytest.importorskip("pyccel")
     (tmp_path / "opts_kernel.py").write_text(SOURCE)
     monkeypatch.syspath_prepend(str(tmp_path))
     import importlib

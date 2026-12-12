@@ -126,6 +126,7 @@ def test_compiler_flags_change_the_key_and_reach_pyccel(
 
 
 def test_key_changes_with_the_numpy_version(make_module, cache, monkeypatch):
+    pytest.importorskip("pyccel")  # the key holds the compiler's identity
     # a build is compiled against one NumPy's C API
     monkeypatch.setattr(_pyccel_cache, "_pyccel_version", lambda: "test")
     module = make_module()
@@ -150,6 +151,7 @@ def _fake_build(content):
 
 
 def test_a_build_that_cannot_be_imported_is_not_stored(make_module, cache, monkeypatch):
+    pytest.importorskip("pyccel")  # the key holds the compiler's identity
     # no compiler needed: the "build" is a file no interpreter can import
     monkeypatch.setattr(_pyccel_cache, "_pyccel_version", lambda: "test")
     monkeypatch.setattr(xp.kernels.PyccelCache, "_build", _fake_build(b"not a library"))
@@ -161,6 +163,7 @@ def test_a_build_that_cannot_be_imported_is_not_stored(make_module, cache, monke
 def test_a_build_that_crashes_the_interpreter_names_the_signal(
     make_module, cache, monkeypatch
 ):
+    pytest.importorskip("pyccel")  # the key holds the compiler's identity
     monkeypatch.setattr(_pyccel_cache, "_pyccel_version", lambda: "test")
     monkeypatch.setattr(xp.kernels.PyccelCache, "_build", _fake_build(b""))
     crashed = SimpleNamespace(returncode=-11, stdout="", stderr="Segmentation fault")
