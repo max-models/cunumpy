@@ -196,6 +196,21 @@ def test_configure_threads_warns_when_oversubscribed(monkeypatch):
         threads.configure_threads(warn=False)
 
 
+@pytest.mark.parametrize("name", ["OMP_PROC_BIND", "OMP_PLACES"])
+def test_a_binding_variable_explains_the_oversubscription(monkeypatch, name):
+    monkeypatch.setattr(threads, "limit_blas_threads", lambda n: {})
+    monkeypatch.setattr(threads, "thread_pools", lambda: _pools(8, 1))
+    monkeypatch.setattr(threads, "available_cores", lambda: 1)  # the bound main thread
+    monkeypatch.setattr(threads, "ranks_per_node", lambda comm: 1)
+    monkeypatch.setattr(threads.os, "cpu_count", lambda: 20)
+    monkeypatch.setenv(name, "close" if name == "OMP_PROC_BIND" else "cores")
+    with pytest.warns(threads.OversubscriptionWarning, match="taskset"):
+        threads.configure_threads()
+    monkeypatch.setenv(name, "false")
+    with pytest.warns(threads.OversubscriptionWarning, match="set OMP_NUM_THREADS"):
+        threads.configure_threads()
+
+
 def test_configure_threads_limits_blas(blas, no_blas_env, monkeypatch):
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     report = threads.configure_threads()
