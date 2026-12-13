@@ -432,6 +432,35 @@ def test_kernel_implementation_setting(self_declaring_package):
         assert calls == [2] and x.tolist() == [6.0, 6.0]
     assert xp.kernels.get_host_kernel_implementation() is None
     assert self_declaring_package.COMPILED == []  # pyccel never needed
+
+
+def test_package_scoped_implementation_setting(self_declaring_package):
+    kernel = self_declaring_package.kernel
+    with xp.kernels.use_host_kernel_implementation("numpy", package="demo_folder_pkg"):
+        assert xp.kernels.get_host_kernel_implementation() is None
+        assert xp.kernels.get_host_kernel_implementation("demo_folder_pkg") == "numpy"
+        assert kernel.selected() == "numpy"
+        with xp.kernels.use_host_kernel_implementation(
+            "python", package="demo_folder_pkg"
+        ):
+            assert kernel.selected() == "python"
+        assert kernel.selected() == "numpy"
+    assert xp.kernels.get_host_kernel_implementation("demo_folder_pkg") is None
+    assert kernel.selected() == "pyccel"  # the default rule again
+
+
+def test_a_package_setting_does_not_reach_another_package(self_declaring_package):
+    kernel = self_declaring_package.kernel
+    with xp.kernels.use_host_kernel_implementation("python", package="another_package"):
+        assert kernel.selected() == "pyccel"
+    with xp.kernels.use_host_kernel_implementation("python"):
+        assert kernel.selected() == "python"
+        with xp.kernels.use_host_kernel_implementation(
+            "numpy", package="demo_folder_pkg"
+        ):
+            assert kernel.selected() == "numpy"  # the package beats the global one
+        assert kernel.selected() == "python"
+
     # a chosen implementation that cannot run raises instead of running another
     xp.kernels.set_host_kernel_implementation("numba")
     try:

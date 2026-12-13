@@ -524,21 +524,41 @@ _KERNEL_IMPLEMENTATION: str | None = _check_implementation(
     os.environ.get("CUNUMPY_HOST_KERNEL_IMPLEMENTATION", "").strip().lower() or None,
 )
 
+#: The host implementation set for one package only, by package name.
+_KERNEL_IMPLEMENTATION_PACKAGES: dict[str, str] = {}
 
-def set_host_kernel_implementation(name: str | None) -> None:
-    """Choose the host implementation every kernel runs, like ``set_backend``.
+
+def _host_implementation(package: str | None) -> str | None:
+    """Return the implementation set for ``package``, else the global one."""
+    if package is not None and package in _KERNEL_IMPLEMENTATION_PACKAGES:
+        return _KERNEL_IMPLEMENTATION_PACKAGES[package]
+    return _KERNEL_IMPLEMENTATION
+
+
+def set_host_kernel_implementation(
+    name: str | None, package: str | None = None
+) -> None:
+    """Choose the host implementation the kernels run, like ``set_backend``.
 
     A kernel that lacks the chosen implementation, or cannot load it (e.g.
     Pyccel failed to compile), raises instead of running another one. Device
     calls are not affected. The setting is global, not per thread;
-    ``CUNUMPY_HOST_KERNEL_IMPLEMENTATION`` sets it at import.
+    ``CUNUMPY_HOST_KERNEL_IMPLEMENTATION`` sets it at import. With `package`,
+    only the kernels of that package (the top-level one, e.g. ``"carafe"`` for
+    its ``carafe.kernels.<name>`` folders) are affected: a workflow that steps
+    several packages, one of them without that implementation, keeps running
+    the others' own choice.
 
     Parameters
     ----------
     name : str or None
         One of :data:`~cunumpy.kernels.HOST_IMPLEMENTATIONS` (``"python"`` is
         the uncompiled source of the Pyccel version), or None for the default
-        rule of :class:`~cunumpy.kernels.HostImplementations`.
+        rule of :class:`~cunumpy.kernels.HostImplementations` (with `package`,
+        None drops that package's setting).
+    package : str, optional
+        The top-level package whose kernels are affected; by default every
+        kernel.
 
     Raises
     ------
@@ -551,13 +571,28 @@ def set_host_kernel_implementation(name: str | None) -> None:
     >>> xp.kernels.get_host_kernel_implementation()
     'numpy'
     >>> xp.kernels.set_host_kernel_implementation(None)
+    >>> xp.kernels.set_host_kernel_implementation("numpy", package="carafe")
+    >>> xp.kernels.get_host_kernel_implementation("carafe")
+    'numpy'
+    >>> xp.kernels.get_host_kernel_implementation()
+    >>> xp.kernels.set_host_kernel_implementation(None, package="carafe")
     """
     global _KERNEL_IMPLEMENTATION
-    _KERNEL_IMPLEMENTATION = _check_implementation(name)
+    if package is None:
+        _KERNEL_IMPLEMENTATION = _check_implementation(name)
+    elif name is None:
+        _KERNEL_IMPLEMENTATION_PACKAGES.pop(package, None)
+    else:
+        _KERNEL_IMPLEMENTATION_PACKAGES[package] = _check_implementation(name)
 
 
-def get_host_kernel_implementation() -> str | None:
+def get_host_kernel_implementation(package: str | None = None) -> str | None:
     """Return the host implementation that is set, or None for the default.
+
+    Parameters
+    ----------
+    package : str, optional
+        Return the setting of that package only, not the global one.
 
     Returns
     -------
@@ -569,21 +604,30 @@ def get_host_kernel_implementation() -> str | None:
     >>> xp.kernels.get_host_kernel_implementation() is None
     True
     """
-    return _KERNEL_IMPLEMENTATION
+    if package is None:
+        return _KERNEL_IMPLEMENTATION
+    return _KERNEL_IMPLEMENTATION_PACKAGES.get(package)
 
 
 @contextmanager
-def use_host_kernel_implementation(name: str | None) -> Iterator[None]:
+def use_host_kernel_implementation(
+    name: str | None, package: str | None = None
+) -> Iterator[None]:
     """Choose the host implementation inside a ``with`` block, like ``use_backend``.
 
     For tests and benchmarks, e.g. to run the code path of a machine without
     Pyccel. The setting is global, not per thread; the previous one is
-    restored on exit.
+    restored on exit. With `package`, only that package's kernels are
+    affected, so a test of one package's NumPy versions does not reach the
+    kernels of the packages it steps, which may have none.
 
     Parameters
     ----------
     name : str or None
         As for :func:`~cunumpy.kernels.set_host_kernel_implementation`.
+    package : str, optional
+        The top-level package whose kernels are affected; by default every
+        kernel.
 
     Yields
     ------
@@ -594,14 +638,29 @@ def use_host_kernel_implementation(name: str | None) -> Iterator[None]:
     >>> with xp.kernels.use_host_kernel_implementation("python"):
     ...     xp.kernels.get_host_kernel_implementation()
     'python'
+    >>> with xp.kernels.use_host_kernel_implementation("numpy", package="carafe"):
+    ...     xp.kernels.get_host_kernel_implementation("carafe")
+    'numpy'
     """
     global _KERNEL_IMPLEMENTATION
-    previous = _KERNEL_IMPLEMENTATION
-    set_host_kernel_implementation(name)
+    missing = object()
+    if package is None:
+        previous = _KERNEL_IMPLEMENTATION
+        set_host_kernel_implementation(name)
+        try:
+            yield
+        finally:
+            _KERNEL_IMPLEMENTATION = previous
+        return
+    previous_package = _KERNEL_IMPLEMENTATION_PACKAGES.get(package, missing)
+    set_host_kernel_implementation(name, package=package)
     try:
         yield
     finally:
-        _KERNEL_IMPLEMENTATION = previous
+        if previous_package is missing:
+            _KERNEL_IMPLEMENTATION_PACKAGES.pop(package, None)
+        else:
+            _KERNEL_IMPLEMENTATION_PACKAGES[package] = previous_package
 
 
 DEVICE_IMPLEMENTATIONS = ("cuda", "cuda_c", "cupy_jit", "numba_cuda")
@@ -729,7 +788,8 @@ class HostImplementations:
 
     Each implementation is loaded on first use (a Pyccel build, an import); a
     failed load is remembered in `errors`. A call runs the implementation set
-    with :func:`~cunumpy.kernels.set_host_kernel_implementation`, or else the
+    for its package (``package``) or for every kernel
+    (:func:`~cunumpy.kernels.set_host_kernel_implementation`), or else the
     first available of ``"cpp"``, ``"c"``, ``"pyccel"``, ``"numba"`` and ``"numpy"``,
     and as a last resort ``"python"`` with a :class:`RuntimeWarning` (once). The C++
     and C versions take C-contiguous arrays only: a call with a strided NumPy array
@@ -745,11 +805,16 @@ class HostImplementations:
         :data:`~cunumpy.kernels.HOST_IMPLEMENTATIONS`), a function returning
         the implementation or raising if it is unavailable. ``"python"`` is
         required.
+    package : str, optional
+        The top-level package of the kernel, e.g. ``"carafe"``: the setting of
+        that package, when there is one, is used before the global one.
 
     Attributes
     ----------
     errors : dict of str to Exception
         The load errors, by implementation name.
+    package : str or None
+        The package the kernel belongs to, as passed in.
 
     Raises
     ------
@@ -771,6 +836,7 @@ class HostImplementations:
         self,
         name: str,
         loaders: Mapping[str, Callable[[], Callable[..., Any]]],
+        package: str | None = None,
     ) -> None:
         unknown = set(loaders) - set(HOST_IMPLEMENTATIONS)
         if unknown:
@@ -781,6 +847,7 @@ class HostImplementations:
         if "python" not in loaders:
             raise ValueError(f"kernel {name!r}: the 'python' implementation is needed")
         self.__name__ = name
+        self.package = package
         self._loaders = dict(loaders)
         self._loaded: dict[str, Callable[..., Any]] = {}
         self.errors: dict[str, BaseException] = {}
@@ -930,8 +997,9 @@ class HostImplementations:
             :func:`~cunumpy.kernels.set_host_kernel_implementation`, or the
             default.
         """
-        if _KERNEL_IMPLEMENTATION is not None:
-            return _KERNEL_IMPLEMENTATION
+        chosen = _host_implementation(self.package)
+        if chosen is not None:
+            return chosen
         if self._default is None:
             for name in HOST_IMPLEMENTATIONS[:-1]:
                 if self.available(name):

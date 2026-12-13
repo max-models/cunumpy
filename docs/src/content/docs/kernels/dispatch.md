@@ -190,7 +190,21 @@ xp.kernels.set_host_kernel_implementation(None)  # back to the default
 or `CUNUMPY_HOST_KERNEL_IMPLEMENTATION=numpy` for a whole run (read at import, like
 `CUNUMPY_BACKEND`). A chosen implementation that a kernel does not have, or
 cannot load, raises `LookupError` instead of running another one: a benchmark
-of numba never silently measures NumPy. `kernel.implementations` lists the
+of numba never silently measures NumPy.
+
+The setting reaches every kernel, from every package. To reach only one
+package's kernels, pass its top-level name: a test that compares a package's
+NumPy and Pyccel versions still steps the packages it depends on, and those may
+have no NumPy version at all:
+
+```python
+with xp.kernels.use_host_kernel_implementation("numpy", package="carafe"):
+    model.step()  # carafe's kernels run their NumPy versions, patchwork's its own
+```
+
+A package's setting beats the global one; `get_host_kernel_implementation()`
+returns the global one and `get_host_kernel_implementation("<package>")` the
+package's, or None. `kernel.implementations` lists the
 implementations, `kernel.selected()` names the one a call with host arrays runs
 now (`kernel.selected(device=True)` for device arrays), and
 `kernel.host_kernel.kernel.errors` holds why an implementation failed to load.
@@ -263,7 +277,8 @@ host implementations" above); `catalog["push"].host_kernel.kernel.available("pyc
 reports whether the compiled version builds, and `catalog["push"].selected()`
 which version runs. To test the path of a machine without Pyccel, run the code
 inside `with xp.kernels.use_host_kernel_implementation("numpy"):` (or set
-`CUNUMPY_HOST_KERNEL_IMPLEMENTATION=numpy` for a whole run).
+`CUNUMPY_HOST_KERNEL_IMPLEMENTATION=numpy` for a whole run); give `package=` to
+keep it to the package under test.
 
 `epyccel` compiles again on every call, in every process. `PyccelCache(name)`
 compiles a module once with the `pyccel compile` command and keeps the build
