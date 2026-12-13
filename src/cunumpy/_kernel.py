@@ -1184,8 +1184,10 @@ def as_kernel_array(
         Also take a NumPy array unchanged when it is in C order with gaps
         (positive strides, each at least the extent of the next axis), such as
         ``storage[:, :n]``. Pyccel's wrappers accept these without a copy; a
-        host kernel that needs contiguous memory must not use it. Default
-        False. CuPy arrays are always made C-contiguous.
+        host kernel that needs contiguous memory must not use it. A CuPy array
+        in that order is taken unchanged as well, for a device kernel whose array
+        parameters take strides (``Array2D<T>``, not ``CArray2D<T>``). Default
+        False; without it CuPy arrays are always made C-contiguous.
 
     Returns
     -------
@@ -1217,6 +1219,15 @@ def as_kernel_array(
 
         if not is_gpu(value):
             value = to_cupy(value)
+        if (
+            strided
+            and value.ndim > 0
+            and (dtype is None or value.dtype == cupy.dtype(dtype))
+            and _c_ordered_with_gaps(value)
+        ):
+            # a device kernel's Array<n>D parameter takes the strides: a view such
+            # as ``storage[:, :n]`` goes in as it is, without a copy in and out
+            return value
         result = cupy.ascontiguousarray(value, dtype=dtype)
         if _COUNTERS and _is_device_copy(value, result):
             _record(

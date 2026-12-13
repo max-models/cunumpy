@@ -736,3 +736,49 @@ def test_one_column_selected_by_a_mask_gets_c_order_strides():
     converted = xp.kernels.as_kernel_array(view, like=view, dtype=float)
     assert converted.strides == (8, 8)
     assert np.shares_memory(converted, view)  # a view, not a copy
+
+
+STRIDED_ON_DEVICE = """
+import numpy as np
+import cunumpy as xp
+
+xp.set_backend("cupy")
+storage = xp.zeros((3, 10))
+view = storage[:, :6]  # C order with gaps: a marker store cut to its length
+assert not view.flags.c_contiguous
+
+# strided: a device kernel takes the view as it is, no copy in and out
+with xp.profiling.count_transfers() as counter:
+    same = xp.kernels.as_kernel_array(view, like=storage, dtype=float, strided=True)
+    with xp.kernels.kernel_outputs(view, like=storage, dtype=float, strided=True) as (
+        buffer,
+    ):
+        assert buffer is view
+        buffer[:] = 2.0
+assert same is view
+assert counter.total == 0, counter.report()
+assert float(storage[:, :6].sum()) == 36.0 and float(storage[:, 6:].sum()) == 0.0
+
+# not strided, a wrong dtype, a transposed or a reversed view: C-contiguous copies
+assert xp.kernels.as_kernel_array(view, like=storage, dtype=float) is not view
+as_float32 = xp.kernels.as_kernel_array(view, like=storage, dtype=np.float32, strided=True)
+assert as_float32.dtype == np.float32 and as_float32.flags.c_contiguous
+transposed = storage.T
+assert xp.kernels.as_kernel_array(transposed, like=storage, strided=True) is not transposed
+reversed_view = storage[:, ::-1]
+assert xp.kernels.as_kernel_array(reversed_view, like=storage, strided=True) is not reversed_view
+
+# a host array goes to the device first, then is contiguous
+host = np.arange(6.0).reshape(2, 3)
+moved = xp.kernels.as_kernel_array(host, like=storage, dtype=float, strided=True)
+assert xp.is_gpu(moved)
+"""
+
+
+def test_strided_view_on_a_device_is_not_copied():
+    from pathlib import Path
+
+    from cunumpy.kernel_testing import run_in_fake_cupy_subprocess
+
+    src = str(Path(__file__).resolve().parents[2] / "src")
+    run_in_fake_cupy_subprocess(STRIDED_ON_DEVICE, env={"PYTHONPATH": src}, timeout=300)
