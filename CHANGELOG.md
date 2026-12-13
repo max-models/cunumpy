@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `set_host_kernel_implementation`, `get_host_kernel_implementation` and
+  `use_host_kernel_implementation` take a `package` (the top-level name, e.g. `"carafe"`): the
+  setting then reaches only that package's kernels and beats the global one, so a test that
+  compares one package's NumPy and Pyccel versions still steps the packages it depends on,
+  which may have no NumPy version at all (`HostImplementations` takes the package it belongs
+  to, and `Kernel.from_folder` passes its own).
 - `cunumpy.threads.set_openmp_threads` and `openmp_threads`: set and read the threads of the
   loaded OpenMP runtimes while running, so that an application runs its kernels on one thread
   while its work is small. Starting a parallel region over all cores costs more than a short

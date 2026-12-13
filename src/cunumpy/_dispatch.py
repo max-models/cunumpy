@@ -530,7 +530,7 @@ class Kernel:
                     name,
                 )
         loaders.update(extra_implementations or {})
-        host = HostImplementations(name, loaders)
+        host = HostImplementations(name, loaders, package.split(".", 1)[0])
         if outputs is not None and "outputs" not in (host_options or {}):
             declared = (
                 outputs_from_annotations(host.reference)
