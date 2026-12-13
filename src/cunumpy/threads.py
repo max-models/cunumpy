@@ -449,6 +449,14 @@ def _bound(cores: int, ranks: int) -> bool:
     return ranks > 1 and cores * ranks <= total
 
 
+def _binding_in_environment() -> bool:
+    """Whether ``OMP_PROC_BIND`` or ``OMP_PLACES`` is set to something but false."""
+    return any(
+        os.environ.get(name, "").strip().lower() not in ("", "false")
+        for name in ("OMP_PROC_BIND", "OMP_PLACES")
+    )
+
+
 def thread_report(
     comm: Any = None, *, blas_limited: Sequence[str] = ()
 ) -> ThreadReport:
@@ -529,7 +537,19 @@ def configure_threads(
             pool.prefix for pool in thread_pools() if pool.filepath in limited
         ),
     )
-    if warn and report.oversubscribed:
+    if warn and report.oversubscribed and _binding_in_environment():
+        warnings.warn(
+            f"{report.summary()}: OMP_PROC_BIND or OMP_PLACES is set, and the first "
+            "OpenMP runtime of the process bound its main thread to one place, so "
+            "the cores it sees are those of that place; a second runtime (the "
+            "compiled kernels') then puts all its threads there. The kernels run on "
+            "fewer cores than OMP_NUM_THREADS says (one thread's speed in the worst "
+            "case). Unset both and pin with taskset or numactl, "
+            "e.g. taskset -c 0-7",
+            OversubscriptionWarning,
+            stacklevel=2,
+        )
+    elif warn and report.oversubscribed:
         warnings.warn(
             f"{report.summary()}: set OMP_NUM_THREADS to the cores per rank "
             "(and bind the ranks, e.g. mpirun --map-by slot:PE=<threads> --bind-to core)",
