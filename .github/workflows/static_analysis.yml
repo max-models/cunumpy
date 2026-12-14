@@ -14,12 +14,15 @@ defaults:
   run:
     shell: bash
 
+env:
+  UV_NO_SOURCES: ${{ (github.base_ref || github.ref_name) == 'main' }}
+
 jobs:
   cloc:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download and run cloc
         run: |
@@ -32,67 +35,84 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
 
       - name: Code formatting with ruff
         run: |
-          pip install ruff
-          ruff format --check .
+          uvx ruff format --check .
 
   ssort:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
 
       - name: Statement order with ssort
         run: |
-          pip install ssort
-          ssort --check --diff .
+          uvx ssort --check --diff .
 
   prospector:
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
 
       - name: Code analysis with prospector
         run: |
-          pip install prospector
-          prospector src/ || true
+          uvx prospector src/ || true
 
   ruff:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
 
       - name: Linting with ruff (including import sorting)
         run: |
-          pip install ruff
-          ruff check .
+          uvx ruff check .
 
   numpydoc:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
 
       - name: Docstring sections with numpydoc
         run: |
-          if [ "${GITHUB_BASE_REF:-$GITHUB_REF_NAME}" != main ]; then python -m pip install -r requirements-devel.txt; fi
-          pip install . numpydoc
-          python -m numpydoc lint $(git ls-files 'src/cunumpy/*.py' 'src/cunumpy/**/*.py' | grep -v _fake_cupy)
+          uv run --with numpydoc python -m numpydoc lint $(git ls-files 'src/cunumpy/*.py' 'src/cunumpy/**/*.py' | grep -v _fake_cupy)
 
   pylint:
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
 
       - name: Linting with pylint
         run: |
-          pip install pylint
-          pylint src/ || true
+          uvx pylint src/ || true

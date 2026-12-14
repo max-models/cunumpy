@@ -5,7 +5,7 @@ title: "Installation"
 ## Install the package
 
 ```bash
-python -m pip install cunumpy
+uv add cunumpy
 ```
 
 This installs CuNumpy with its two dependencies, NumPy and `array-api-compat`.
@@ -21,8 +21,8 @@ machine. Install the CuPy wheel that matches your CUDA toolkit or driver, for
 example:
 
 ```bash
-python -m pip install cupy-cuda12x   # CUDA 12.x
-python -m pip install cupy-cuda13x   # CUDA 13.x
+uv add cupy-cuda12x   # CUDA 12.x
+uv add cupy-cuda13x   # CUDA 13.x
 ```
 
 CuNumpy supports CuPy 14.0 or newer (`xp.MIN_CUPY_VERSION`); the GPU CI tests
@@ -54,7 +54,7 @@ CuPy does not run on Macs. The GPU of an Apple silicon Mac can run
 [Metal kernels](/cunumpy/kernels/metal-kernel/) on NumPy float32 arrays through MLX:
 
 ```bash
-python -m pip install 'cunumpy[metal]'
+uv add 'cunumpy[metal]'
 ```
 
 ```python
@@ -82,16 +82,17 @@ MPI](/cunumpy/guides/mpi/).
 ```bash
 git clone https://github.com/max-models/cunumpy.git
 cd cunumpy
-python -m pip install -e ".[dev]"
-python -m pytest tests/unit
+uv sync --extra dev
+uv run pytest tests/unit
 ```
 
 Tests that need a GPU are skipped automatically where CuPy is not functional.
 
 On `devel`, cunumpy is developed against the `devel` branches of the other max-models packages
-(currently maybempi): `uv sync` picks them up from `[tool.uv.sources]`, and with pip run
-`python -m pip install -r requirements-devel.txt` before the install above. CI does the same for
-pull requests to `devel`; pull requests to `main` and the PyPI release use PyPI versions only.
+(currently maybempi and scope-profiler): `uv sync` picks them up from `[tool.uv.sources]`. CI
+does the same for pull requests to `devel`; pull requests to `main` and the PyPI release set
+`UV_NO_SOURCES=true` and use PyPI versions only. `requirements-devel.txt` is for the GitLab GPU
+jobs and the Pyodide wheels, which do not use `uv sync`.
 
 ## Environment variables
 

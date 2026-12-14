@@ -38,12 +38,12 @@ never hide a NumPy name:
 
 Everything except `xp.cuda`, `xp.arguments` and `CudaKernel` works on both backends.
 `MetalKernel` runs Metal kernels on the GPU of an Apple silicon Mac (MLX, float32, NumPy arrays;
-`pip install 'cunumpy[metal]'`, see [the guide](https://max-models.github.io/cunumpy/kernels/metal-kernel/)).
+`uv add 'cunumpy[metal]'`, see [the guide](https://max-models.github.io/cunumpy/kernels/metal-kernel/)).
 
 ## Install
 
 ```bash
-python -m pip install cunumpy
+uv add cunumpy
 ```
 
 NumPy and `array-api-compat` are installed as dependencies. To use a GPU,

@@ -7,16 +7,20 @@ on:
     branches: [main, devel]
 
 # Runs that do not target main take the max-models packages from their devel branches
-# (requirements-devel.txt); micropip cannot install from git, so they reach Pyodide as wheels.
+# (requirements-devel.txt, built with pip because uv has no `pip wheel`); micropip cannot install from git, so they reach Pyodide as wheels.
+env:
+  UV_NO_SOURCES: ${{ (github.base_ref || github.ref_name) == 'main' }}
+
 jobs:
   wheel-test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.13"
+          enable-cache: true
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -27,13 +31,12 @@ jobs:
       - name: Build wheel and install compiler-free test dependencies
         run: |
           if [ "${GITHUB_BASE_REF:-$GITHUB_REF_NAME}" != main ]; then
-            python -m pip install -r requirements-devel.txt
-            python -m pip wheel --no-deps -w devel-wheels -r requirements-devel.txt
+            uvx pip wheel --no-deps -w devel-wheels -r requirements-devel.txt
           fi
-          python -m pip install build '.[test]'
-          python -m build --wheel
+          uv sync --extra test
+          uv build --wheel
       - name: Run portable tests in native Python
-        run: python -m pytest -q tests/portable
+        run: uv run pytest -q tests/portable
       - name: Install Pyodide
         run: npm ci --prefix tests/pyodide
       - name: Run portable tests against the wheel in Pyodide
