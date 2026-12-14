@@ -26,10 +26,16 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Set up uv and Python ${{ matrix.python-version }}
-        uses: astral-sh/setup-uv@v7
+      # The runner's own Python, not a uv-managed standalone build: Pyccel's compiled
+      # extensions crash on import (segfault) with the standalone 3.10 on macOS arm64.
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
           enable-cache: true
 
       # Pyccel is built from source here (no wheel for macOS arm64) and needs a
@@ -44,6 +50,7 @@ jobs:
         # that target main
         run: uv sync --extra test-compiled --extra metal
         env:
+          UV_PYTHON_PREFERENCE: only-system
           UV_NO_SOURCES: ${{ (github.base_ref || github.ref_name) == 'main' }}
 
       # Hosted macOS runners are virtual machines and usually have no Metal GPU,
