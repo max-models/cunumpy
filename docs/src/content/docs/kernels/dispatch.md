@@ -340,7 +340,7 @@ family and a configuration in one source, or a missing configuration file raise
 command and compiler.
 
 For a compiler configuration or a family other than GNU, Pyccel builds its STC
-library with `meson` and `ninja` (`pip install meson ninja`) unless it finds one
+library with `meson` and `ninja` (`uv add meson ninja`) unless it finds one
 under `~/.pyccel/<family>/STC`. To build every kernel before a run, for example
 before starting MPI ranks, compile the catalog's host kernels:
 
@@ -464,7 +464,7 @@ my-sim: 12 kernels in 41.3 s
   `xp.kernels.add_compile_arguments(parser)` and run them with
   `xp.kernels.run_compile(args)`.
 - A newly added entry point is seen after the package is installed again
-  (`pip install -e .`): entry points are package metadata.
+  (`uv sync`): entry points are package metadata.
 
 ## Choosing the kernel by where the arrays are
 

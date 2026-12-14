@@ -19,7 +19,7 @@ and `.github/workflows/docs.yml` to pick up a new release.
 ## Requirements
 
 - Node 22 or newer.
-- The package installed with the `docs` extra: `pip install -e ".[docs]"`.
+- The package installed with the `docs` extra: `uv sync --extra docs`.
 
 ## Commands
 

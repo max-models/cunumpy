@@ -62,7 +62,7 @@ browser's install with a marker, `"pyccel>2.0; sys_platform != 'emscripten'"`.
 From the repository root, with Python and Node.js 22 installed:
 
 ```bash
-python -m pip install build '.[test]'
+uv add build '.[test]'
 python -m build --wheel
 python -m pytest -q tests/portable
 npm ci --prefix tests/pyodide

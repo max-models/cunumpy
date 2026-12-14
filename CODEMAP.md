@@ -186,7 +186,7 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
 - Do not set `CUNUMPY_HOST_KERNEL_IMPLEMENTATION=python` to work around compile problems; it
   runs uncompiled loops.
 - cunumpy itself never imports Pyccel at import time; Pyccel is needed only when a host kernel
-  is first called (`pip install cunumpy[test-compiled]` for the tests that compile).
+  is first called (`uv add cunumpy[test-compiled]` for the tests that compile).
 - `CudaKernel` never copies: pointer arguments must be C-contiguous CuPy arrays of the exact
   dtype. `Kernel` calls are positional plus launch keywords (`n_threads`, `grid`, `block`,
   `shared_mem`, `stream`); host and CUDA versions keep the same name and argument order.
