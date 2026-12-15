@@ -1,4 +1,4 @@
-# The documentation site (docs/, Astro + Starlight, from @max-models/starlight-theme).
+# The documentation site (docs/, Astro + Starlight, from @max-models/maxpages).
 PYTHON ?= .venv/bin/python
 DOCS_ENV = DOCS_PYTHON=$(shell $(PYTHON) -c "import sys; print(sys.executable)")
 

@@ -1,7 +1,7 @@
 name: Docs
 
 # The Astro + Starlight site in docs/: hand-written pages and the API reference. Built on every
-# push and pull request with the shared workflow of max-models/starlight-theme; deployed to GitHub
+# push and pull request with the shared workflow of max-models/maxpages; deployed to GitHub
 # Pages from devel (the Sphinx site was deployed from devel too).
 
 on:
@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   docs:
-    uses: max-models/starlight-theme/.github/workflows/docs.yml@v0
+    uses: max-models/maxpages/.github/workflows/docs.yml@v0
     with:
       notebooks: false
       # fetch the profiling runs and write the Profiling section (profiling/profiling.yaml)
