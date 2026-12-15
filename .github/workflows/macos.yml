@@ -60,5 +60,10 @@ jobs:
         run: |
           uv run python -c "import platform, cunumpy as xp; print(platform.machine(), 'metal_available =', xp.kernels.metal_available())"
 
+      - name: Check MLX interoperability
+        run: |
+          uv run python -c "import mlx.core as mx, numpy as np; from cunumpy.interop import mlx; a = mlx.to_mlx(np.ones(3), device=mx.cpu); assert a.dtype == mx.float64"
+          uv run pytest -q tests/unit/test_interop.py tests/unit/test_interop_frameworks.py tests/unit/test_interop_trees.py
+
       - name: Run tests
         run: uv run pytest . -rs

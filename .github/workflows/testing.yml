@@ -36,6 +36,21 @@ jobs:
           CUNUMPY_REQUIRE_PYCCEL: "1"
         run: uv run pytest -q tests/unit/test_pyccel_kernel.py tests/unit/test_cupy.py
 
+  interop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install the framework extras
+        run: uv sync --extra test --extra jax --extra torch
+      - name: Run the interop tests with JAX and PyTorch
+        run: >
+          uv run pytest -q tests/unit/test_interop.py
+          tests/unit/test_interop_frameworks.py tests/unit/test_interop_trees.py
+
   build:
     runs-on: ubuntu-latest
 
