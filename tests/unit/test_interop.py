@@ -249,3 +249,31 @@ def test_target_backend_cupy_without_cupy(monkeypatch):
 def test_device_error_names_the_device():
     error = _common.device_error(_Device(), "JAX", RuntimeError("boom"))
     assert "JAX cannot take a _Device on CUDA device 0 (boom)" in str(error)
+
+
+def test_cunumpy_imports_without_the_optional_frameworks():
+    """Importing cunumpy and cunumpy.interop does not import JAX, PyTorch or MLX."""
+    import subprocess
+
+    code = """
+import importlib.abc
+import sys
+
+class Block(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname.split(".")[0] in {"jax", "torch", "mlx"}:
+            raise ImportError(fullname)
+        return None
+
+sys.meta_path.insert(0, Block())
+import cunumpy as xp
+import cunumpy.interop as interop
+assert "jax" not in sys.modules
+assert "torch" not in sys.modules
+assert "mlx" not in sys.modules
+assert xp.asarray([1.0, 2.0]).shape == (2,)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
