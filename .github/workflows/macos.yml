@@ -62,7 +62,7 @@ jobs:
 
       - name: Check MLX interoperability
         run: |
-          uv run python -c "import mlx.core as mx; from cunumpy.interop import mlx; a = mlx.to_mlx([1.0], device=mx.cpu); assert a.dtype == mx.float64"
+          uv run python -c "import mlx.core as mx, numpy as np; from cunumpy.interop import mlx; a = mlx.to_mlx(np.ones(3.0), device=mx.cpu); assert a.dtype == mx.float64"
           uv run pytest -q tests/unit/test_interop.py tests/unit/test_interop_frameworks.py tests/unit/test_interop_trees.py
 
       - name: Run tests
