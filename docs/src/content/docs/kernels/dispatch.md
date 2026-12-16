@@ -198,8 +198,8 @@ NumPy and Pyccel versions still steps the packages it depends on, and those may
 have no NumPy version at all:
 
 ```python
-with xp.kernels.use_host_kernel_implementation("numpy", package="carafe"):
-    model.step()  # carafe's kernels run their NumPy versions, patchwork's its own
+with xp.kernels.use_host_kernel_implementation("numpy", package="fluidplasma"):
+    model.step()  # fluidplasma's kernels run their NumPy versions, patchwork's its own
 ```
 
 A package's setting beats the global one; `get_host_kernel_implementation()`

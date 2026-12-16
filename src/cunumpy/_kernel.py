@@ -544,8 +544,8 @@ def set_host_kernel_implementation(
     Pyccel failed to compile), raises instead of running another one. Device
     calls are not affected. The setting is global, not per thread;
     ``CUNUMPY_HOST_KERNEL_IMPLEMENTATION`` sets it at import. With `package`,
-    only the kernels of that package (the top-level one, e.g. ``"carafe"`` for
-    its ``carafe.kernels.<name>`` folders) are affected: a workflow that steps
+    only the kernels of that package (the top-level one, e.g. ``"fluidplasma"`` for
+    its ``fluidplasma.kernels.<name>`` folders) are affected: a workflow that steps
     several packages, one of them without that implementation, keeps running
     the others' own choice.
 
@@ -571,11 +571,11 @@ def set_host_kernel_implementation(
     >>> xp.kernels.get_host_kernel_implementation()
     'numpy'
     >>> xp.kernels.set_host_kernel_implementation(None)
-    >>> xp.kernels.set_host_kernel_implementation("numpy", package="carafe")
-    >>> xp.kernels.get_host_kernel_implementation("carafe")
+    >>> xp.kernels.set_host_kernel_implementation("numpy", package="fluidplasma")
+    >>> xp.kernels.get_host_kernel_implementation("fluidplasma")
     'numpy'
     >>> xp.kernels.get_host_kernel_implementation()
-    >>> xp.kernels.set_host_kernel_implementation(None, package="carafe")
+    >>> xp.kernels.set_host_kernel_implementation(None, package="fluidplasma")
     """
     global _KERNEL_IMPLEMENTATION
     if package is None:
@@ -638,8 +638,8 @@ def use_host_kernel_implementation(
     >>> with xp.kernels.use_host_kernel_implementation("python"):
     ...     xp.kernels.get_host_kernel_implementation()
     'python'
-    >>> with xp.kernels.use_host_kernel_implementation("numpy", package="carafe"):
-    ...     xp.kernels.get_host_kernel_implementation("carafe")
+    >>> with xp.kernels.use_host_kernel_implementation("numpy", package="fluidplasma"):
+    ...     xp.kernels.get_host_kernel_implementation("fluidplasma")
     'numpy'
     """
     global _KERNEL_IMPLEMENTATION
@@ -806,7 +806,7 @@ class HostImplementations:
         the implementation or raising if it is unavailable. ``"python"`` is
         required.
     package : str, optional
-        The top-level package of the kernel, e.g. ``"carafe"``: the setting of
+        The top-level package of the kernel, e.g. ``"fluidplasma"``: the setting of
         that package, when there is one, is used before the global one.
 
     Attributes
