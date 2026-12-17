@@ -10,6 +10,14 @@ spinning for 10^7 iterations, 3.65 and 3.5 ms (the push and the deposit 1.6-3x f
 E = -grad(phi) on 34k nodes 14x). The threads still sleep after tens of milliseconds
 without work.
 
+The cost falls on other thread pools started between kernels: threaded FFTs
+(``scipy.fft`` with ``workers``) and BLAS find every core held by spinning threads. A
+513² Poisson solve on 4 cores (FFT, then a kernel) took 14.2 ms with 4 FFT threads and
+libgomp's default spin, 18.0 ms with this one (16.3 and 19.0 ms on one FFT thread). A
+spin count of 10^6 already loses the same way, so there is no middle value: run such
+work on one thread, or set ``OMP_WAIT_POLICY=passive`` when it takes most of the step
+(the threads guide).
+
 libgomp reads ``GOMP_SPINCOUNT`` once, when it loads (with the first kernel), so this
 module sets it on import of cunumpy, unless ``OMP_WAIT_POLICY`` or ``GOMP_SPINCOUNT`` is
 already set. LLVM's libomp spins for 200 ms by default (``KMP_BLOCKTIME``) and is left
