@@ -108,6 +108,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   double`) was read with the default as the parameter's name; trailing defaulted parameters
   may now be left out of `template_args`.
 
+### Documentation
+
+- The threads guide and `cunumpy._openmp_env` say what the spinning OpenMP threads cost other thread
+  pools (threaded FFTs and BLAS between kernels), with spin counts from 3 x 10^5 to 10^7 measured on
+  a 513² solve. No smaller count is a middle way, so the default stays 10^7.
+
 ## [0.8.0] - 2026-11-16
 
 ### Added

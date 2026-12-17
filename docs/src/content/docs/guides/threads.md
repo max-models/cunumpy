@@ -127,6 +127,39 @@ must come before the first kernel loads `libgomp`, which reads it once.
 To give the cores back between steps (a shared node, a laptop on battery), set
 `OMP_WAIT_POLICY=passive` before starting Python.
 
+### Other thread pools lose
+
+The spinning threads hold every core of the pool for tens of milliseconds after
+each kernel. Work that starts its own threads in that window gets no free core:
+threaded FFTs (`scipy.fft` with `workers`), threaded BLAS (see above), a
+threaded sparse solver. On 4 cores, a picnic Poisson solve at 513² nodes (FFT
+with an electrode, then the compiled field kernel), in ms per solve:
+
+| `GOMP_SPINCOUNT` | 1 FFT thread | 4 FFT threads |
+|---|---:|---:|
+| 300 000 (libgomp's default) | 16.3 | 14.2 |
+| 1 000 000 | 16.7 | 17.3 |
+| 3 000 000 | 16.4 | 17.5 |
+| 10 000 000 (cunumpy's) | 19.0 | 18.0 |
+| `OMP_WAIT_POLICY=passive` | 19.3 | 16.3 |
+
+A smaller spin count is no middle way: from 10^6 iterations (a few
+milliseconds) the threads spin through the FFT that runs right after the kernel,
+and only libgomp's default lets four threads gain. The kernels need about that
+much to bridge the Python between them (above), so cunumpy keeps 10^7. The
+gain of spinning comes from the idle states of real cores: on the 4 cores of
+this virtual machine three kernels on 33³ nodes with 0.5 ms of Python between
+took 1.72 ms per step with the default spin and 1.79 ms with 10^7.
+
+So, between kernels:
+
+- Run Krylov loops and other BLAS calls on one BLAS thread
+  (`configure_threads`, `blas_threads(1)`).
+- Run FFTs on one thread (the default of `scipy.fft`), unless they take most of
+  the step: then set `OMP_WAIT_POLICY=passive` and give them the cores.
+- `GOMP_SPINCOUNT` and `OMP_WAIT_POLICY` are read once, when the first kernel
+  loads `libgomp`: set them before starting Python, not around a call.
+
 ## What a process has: `thread_report`
 
 `xp.threads.thread_report(comm)` returns a `ThreadReport`: the cores of the
