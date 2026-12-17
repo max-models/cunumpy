@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A kernel module names its own extra C compiler flags with a source line `# cunumpy: flags
+  <flags>` (e.g. `-ffast-math` for a vectorised `exp` in that kernel alone); they come
+  before those of `<PREFIX>_FLAGS` and are part of the build key.
 - `set_host_kernel_implementation`, `get_host_kernel_implementation` and
   `use_host_kernel_implementation` take a `package` (the top-level name, e.g. `"carafe"`): the
   setting then reaches only that package's kernels and beats the global one, so a test that

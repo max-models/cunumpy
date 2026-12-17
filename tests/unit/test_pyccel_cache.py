@@ -125,6 +125,30 @@ def test_compiler_flags_change_the_key_and_reach_pyccel(
     assert "--flags=-march=native -O2" in calls[0]
 
 
+def test_a_module_names_its_own_flags(make_module, cache, monkeypatch):
+    # no compiler needed: the command is captured instead of run
+    pytest.importorskip("pyccel")
+    plain = make_module()
+    module = make_module(
+        "# cunumpy: flags -ffast-math\n    # cunumpy: flags   -O3 \n" + SOURCE,
+        name="tiny_fast",
+    )
+    monkeypatch.setenv(cache.flags_env, "-march=native")
+    assert cache.options(plain).flags == "-march=native"
+    assert cache.options(module).flags == "-ffast-math -O3 -march=native"
+    assert cache.options().flags == "-march=native"
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=1, stdout="", stderr="captured")
+
+    monkeypatch.setattr(_pyccel_cache.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="captured"):
+        cache.compile(module)
+    assert "--flags=-ffast-math -O3 -march=native" in calls[0]
+
+
 def test_key_changes_with_the_numpy_version(make_module, cache, monkeypatch):
     pytest.importorskip("pyccel")  # the key holds the compiler's identity
     # a build is compiled against one NumPy's C API
