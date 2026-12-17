@@ -49,6 +49,7 @@ def no_blas_env(monkeypatch):
     for names in threads.BLAS_THREAD_ENV_VARS.values():
         for name in names:
             monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(xp._blas_env.MARKER, raising=False)
 
 
 def test_module_is_part_of_the_namespace():
@@ -342,3 +343,99 @@ def test_import_sets_the_spin_of_idle_openmp_threads_unless_configured(
         check=True,
     ).stdout.split()[-1]
     assert out == str(expected)
+
+
+_BLAS_AFTER_IMPORT = """
+import os, sys
+if sys.argv[1] == "numpy":
+    import numpy, scipy.linalg
+import cunumpy as xp
+import scipy.linalg
+from threadpoolctl import threadpool_info
+
+def counts():
+    return sorted({i["num_threads"] for i in threadpool_info() if i["user_api"] == "blas"})
+
+print(counts(), os.environ.get(xp._blas_env.MARKER, ""))
+with xp.threads.blas_threads(2):
+    print(counts())
+print(counts())
+"""
+
+
+def _blas_after_import(first: str, **environment: str) -> list[str]:
+    import os
+    import subprocess
+    import sys
+
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key != xp._blas_env.MARKER
+        and not any(key in names for names in threads.BLAS_THREAD_ENV_VARS.values())
+    }
+    env.update(environment)
+    return subprocess.run(
+        [sys.executable, "-c", _BLAS_AFTER_IMPORT, first],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+
+
+def _two_cores() -> None:
+    if threads.available_cores() < 2:
+        pytest.skip("needs two cores")
+    if not _blas_counts():
+        pytest.skip("no BLAS that threadpoolctl controls")
+
+
+@pytest.mark.parametrize("first", ["cunumpy", "numpy"])
+def test_import_puts_blas_on_one_thread_and_blas_threads_raises_it(first):
+    _two_cores()
+    after, inside, restored = _blas_after_import(first)
+    assert after.startswith("[1] ")
+    assert "OPENBLAS_NUM_THREADS" in after.split()[-1].split(",")
+    assert inside == "[2]"  # SciPy's own copy too: loaded before it was raised
+    assert restored == "[1]"
+
+
+def test_a_blas_thread_count_set_by_the_user_is_kept():
+    _two_cores()
+    after, _, restored = _blas_after_import("cunumpy", OPENBLAS_NUM_THREADS="2")
+    assert after.startswith("[2] ")
+    assert "OPENBLAS_NUM_THREADS" not in after.split()[-1].split(",")
+    assert restored == "[2]"
+
+
+def test_the_variables_cunumpy_set_are_not_taken_for_the_users(monkeypatch):
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "1")
+    monkeypatch.setenv(xp._blas_env.MARKER, "MKL_NUM_THREADS,OPENBLAS_NUM_THREADS")
+    assert not threads._env_overrides("openblas")
+    monkeypatch.setenv(xp._blas_env.MARKER, "MKL_NUM_THREADS")
+    assert threads._env_overrides("openblas")
+    monkeypatch.setenv("GOTO_NUM_THREADS", "3")  # the user's, whatever the marker says
+    monkeypatch.setenv(xp._blas_env.MARKER, "OPENBLAS_NUM_THREADS")
+    assert threads._env_overrides("openblas")
+    monkeypatch.delenv("GOTO_NUM_THREADS")
+    monkeypatch.setenv(
+        "OPENBLAS_NUM_THREADS", "2"
+    )  # changed from cunumpy's 1: the user's
+    assert threads._env_overrides("openblas")
+
+
+def test_the_default_leaves_a_library_the_user_set(monkeypatch):
+    for names in threads.BLAS_THREAD_ENV_VARS.values():
+        for name in names:
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(xp._blas_env.MARKER, raising=False)
+    monkeypatch.setenv("MKL_NUM_THREADS", "4")
+    changed = xp._blas_env.set_default_blas_threads()
+    assert changed == ("OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS")
+    assert xp._blas_env.set_by_cunumpy() == {"OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS"}
+    import os
+
+    assert os.environ["MKL_NUM_THREADS"] == "4"
+    # a second call (a child process) sets the same, not the user's
+    assert xp._blas_env.set_default_blas_threads() == changed

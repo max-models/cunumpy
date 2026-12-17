@@ -12,8 +12,9 @@ active backend is NumPy or CuPy (prefer :func:`get_backend` for the name).
 """
 
 # cunumpy/__init__.py
-# first: an OpenMP runtime reads how long its threads spin once, when it loads
-from cunumpy import _openmp_env  # noqa: F401
+# first: an OpenMP runtime reads how long its threads spin once, when it loads,
+# and a BLAS its threads (one, `_blas_env`)
+from cunumpy import _blas_env, _openmp_env  # noqa: F401
 
 # isort: split
 import re as _re
@@ -214,3 +215,7 @@ def _sync_backend_namespace(module) -> None:
 
 
 xp.array_backend.add_listener(_sync_backend_namespace)
+
+if _blas_env.LOADED_BEFORE:
+    # NumPy or SciPy came first: their BLAS read the environment before cunumpy set it
+    threads._limit_loaded_blas_at_import()
