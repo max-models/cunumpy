@@ -12,10 +12,13 @@ that starts one thread per core, next to the OpenMP pool of compiled kernels
   eight cores with eight BLAS threads each run 32 threads on 8 cores, and BLAS
   calls (SuperLU solves) became hundreds of times slower in struphy.
 
-:func:`configure_threads` is the one call for the start of an application:
-it limits every BLAS to one thread (unless the environment sets that library's
-thread count) and warns when the OpenMP threads of the ranks on a node exceed
-its cores. :func:`thread_report` tells what the process has, e.g. for the
+``import cunumpy`` already puts every BLAS on one thread, unless the
+environment sets that library's thread count (`cunumpy._blas_env`): give a
+library its threads with its variable (``OPENBLAS_NUM_THREADS=8``) or, while
+running, with :func:`blas_threads`. :func:`configure_threads` is the one call for
+the start of an application: it limits every BLAS to one thread again (one loaded
+in a way the import did not see) and warns when the OpenMP threads of the ranks
+on a node exceed its cores. :func:`thread_report` tells what the process has, e.g. for the
 metadata of a benchmark::
 
     report = xp.threads.configure_threads(comm)
@@ -42,6 +45,8 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from cunumpy._blas_env import BLAS_THREAD_ENV_VARS, user_sets
+
 __all__ = [
     "BLAS_THREAD_ENV_VARS",
     "THREAD_ENV_VARS",
@@ -59,14 +64,6 @@ __all__ = [
     "thread_pools",
     "thread_report",
 ]
-
-#: The environment variables that set the threads of each BLAS (threadpoolctl's
-#: ``internal_api``). A library whose variable is set keeps its thread count.
-BLAS_THREAD_ENV_VARS: dict[str, tuple[str, ...]] = {
-    "openblas": ("OPENBLAS_NUM_THREADS", "GOTO_NUM_THREADS"),
-    "mkl": ("MKL_NUM_THREADS",),
-    "blis": ("BLIS_NUM_THREADS",),
-}
 
 #: Every environment variable about threads that :func:`thread_report` records.
 THREAD_ENV_VARS: tuple[str, ...] = (
@@ -214,10 +211,8 @@ def thread_pools() -> list[ThreadPool]:
 
 
 def _env_overrides(internal_api: str) -> bool:
-    """Whether the environment sets the threads of this BLAS itself."""
-    return any(
-        os.environ.get(name) for name in BLAS_THREAD_ENV_VARS.get(internal_api, ())
-    )
+    """Whether the user sets the threads of this BLAS (not cunumpy's own default)."""
+    return user_sets(internal_api)
 
 
 def _openmp_threads(pools: Sequence[ThreadPool]) -> int:
@@ -241,8 +236,9 @@ def limit_blas_threads(
     own variable is set (:data:`BLAS_THREAD_ENV_VARS`, e.g.
     ``OPENBLAS_NUM_THREADS``) is left alone: that is the user's choice. The OpenMP
     pools are kept as they were; a BLAS built with OpenMP that shares the OpenMP
-    pool is left alone, with a warning. Load NumPy and SciPy's linear algebra
-    before calling it: a BLAS loaded later starts with all cores.
+    pool is left alone, with a warning. A BLAS loaded after the call starts with
+    cunumpy's default of one thread (`cunumpy._blas_env`); to raise the count,
+    SciPy's linear algebra is loaded first, so that its BLAS copy follows.
 
     Parameters
     ----------
@@ -263,6 +259,13 @@ def limit_blas_threads(
     """
     if num_threads < 1:
         raise ValueError(f"num_threads must be at least 1, got {num_threads}")
+    if num_threads > 1:
+        # SciPy's own BLAS copy, loaded later, would start with the one thread of
+        # cunumpy's default (`cunumpy._blas_env`): load it now, to raise it too
+        try:
+            import scipy.linalg  # noqa: F401
+        except ImportError:
+            pass
     threadpoolctl = _threadpoolctl()
     if threadpoolctl is None:
         warnings.warn(
@@ -306,6 +309,13 @@ def limit_blas_threads(
             continue
         previous[lib.filepath] = before
     return previous
+
+
+def _limit_loaded_blas_at_import() -> None:
+    """One thread for the BLAS loaded before cunumpy (see `cunumpy._blas_env`), silently."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        limit_blas_threads(1)
 
 
 def restore_blas_threads(previous: dict[str, int]) -> None:

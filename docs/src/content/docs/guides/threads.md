@@ -18,6 +18,29 @@ ways:
   or OpenMP threads, run 32 threads on 8 cores. In struphy the SuperLU solves of
   its projectors became hundreds of times slower that way.
 
+## One BLAS thread at import
+
+`import cunumpy` puts every BLAS on one thread, so the OpenMP kernels own the
+cores in every program that uses them: applications, tests, benchmarks and
+scripts alike. Before it loads NumPy it sets `OPENBLAS_NUM_THREADS`,
+`MKL_NUM_THREADS` and `BLIS_NUM_THREADS` to 1, so a BLAS loaded afterwards
+starts with one thread (NumPy's, and SciPy's own copy). A BLAS loaded before
+(NumPy imported first) is limited with threadpoolctl.
+
+- A library whose variable you set keeps your count: `OPENBLAS_NUM_THREADS=8`
+  (or `GOTO_NUM_THREADS`, `MKL_NUM_THREADS`, `BLIS_NUM_THREADS`) before Python
+  starts. An MKL setting does not exempt OpenBLAS.
+- While running, `blas_threads(n)` gives a block `n` threads (below). It loads
+  SciPy's linear algebra first, so that SciPy's BLAS copy follows too.
+- The variables cunumpy set are named in `CUNUMPY_SET_BLAS_THREADS`, so that a
+  later check does not take them for yours; a value other than 1 is yours.
+- Child processes inherit the variables, and with them one BLAS thread.
+
+This is what libraries that mix OpenMP code with NumPy usually do (scikit-learn
+limits BLAS inside its parallel sections); NumPy and SciPy alone start one BLAS
+thread per core. Code whose time goes into large dense linear algebra with no
+kernels between asks for threads (see the last section).
+
 ## One call at the start: `configure_threads`
 
 ```python
@@ -29,7 +52,8 @@ print(report.summary())
 # 8 cores, 1 rank(s) per node, 8 OpenMP and 1 BLAS thread(s) per rank
 ```
 
-It limits every loaded BLAS to one thread and warns with
+It limits every loaded BLAS to one thread again (one the import did not see)
+and warns with
 `OversubscriptionWarning` when the ranks of a node run more OpenMP threads than
 the node has cores (ranks bound to their own cores are judged by those). It is
 collective: every rank must call it. Call it after NumPy and SciPy are imported,
@@ -153,8 +177,8 @@ took 1.72 ms per step with the default spin and 1.79 ms with 10^7.
 
 So, between kernels:
 
-- Run Krylov loops and other BLAS calls on one BLAS thread
-  (`configure_threads`, `blas_threads(1)`).
+- Run Krylov loops and other BLAS calls on one BLAS thread (the default
+  since `import cunumpy`).
 - Run FFTs on one thread (the default of `scipy.fft`), unless they take most of
   the step: then set `OMP_WAIT_POLICY=passive` and give them the cores.
 - `GOMP_SPINCOUNT` and `OMP_WAIT_POLICY` are read once, when the first kernel
