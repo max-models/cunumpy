@@ -346,7 +346,7 @@ def test_import_sets_the_spin_of_idle_openmp_threads_unless_configured(
 
 
 _BLAS_AFTER_IMPORT = """
-import os, sys
+import json, os, sys
 if sys.argv[1] == "numpy":
     import numpy, scipy.linalg
 import cunumpy as xp
@@ -354,16 +354,22 @@ import scipy.linalg
 from threadpoolctl import threadpool_info
 
 def counts():
-    return sorted({i["num_threads"] for i in threadpool_info() if i["user_api"] == "blas"})
+    # by library, and which OpenBLAS builds use their own threads (not OpenMP's)
+    return sorted(
+        (i["internal_api"], i.get("threading_layer"), i["num_threads"])
+        for i in threadpool_info()
+        if i["user_api"] == "blas"
+    )
 
-print(counts(), os.environ.get(xp._blas_env.MARKER, ""))
+result = {"after": counts(), "marker": os.environ.get(xp._blas_env.MARKER, "")}
 with xp.threads.blas_threads(2):
-    print(counts())
-print(counts())
+    result["inside"] = counts()
+result["restored"] = counts()
+print(json.dumps(result))
 """
 
 
-def _blas_after_import(first: str, **environment: str) -> list[str]:
+def _blas_after_import(first: str, **environment: str) -> dict:
     import os
     import subprocess
     import sys
@@ -375,13 +381,19 @@ def _blas_after_import(first: str, **environment: str) -> list[str]:
         and not any(key in names for names in threads.BLAS_THREAD_ENV_VARS.values())
     }
     env.update(environment)
-    return subprocess.run(
+    out = subprocess.run(
         [sys.executable, "-c", _BLAS_AFTER_IMPORT, first],
         env=env,
         capture_output=True,
         text=True,
         check=True,
-    ).stdout.splitlines()
+    ).stdout.splitlines()[-1]
+    return json.loads(out)
+
+
+def _threads_of(pools: list, library: str) -> set[int]:
+    """The thread counts of the pthreads builds of ``library`` (OpenMP ones share the kernels' pool)."""
+    return {n for api, layer, n in pools if api == library and layer != "openmp"}
 
 
 def _two_cores() -> None:
@@ -394,19 +406,32 @@ def _two_cores() -> None:
 @pytest.mark.parametrize("first", ["cunumpy", "numpy"])
 def test_import_puts_blas_on_one_thread_and_blas_threads_raises_it(first):
     _two_cores()
-    after, inside, restored = _blas_after_import(first)
-    assert after.startswith("[1] ")
-    assert "OPENBLAS_NUM_THREADS" in after.split()[-1].split(",")
-    assert inside == "[2]"  # SciPy's own copy too: loaded before it was raised
-    assert restored == "[1]"
+    result = _blas_after_import(first)
+    if first == "cunumpy":
+        # every BLAS, whichever library: each read its variable when it loaded
+        assert {n for *_, n in result["after"]} == {1}
+    else:
+        # loaded before: threadpoolctl limits the builds with their own threads
+        # (one that shares the kernels' OpenMP pool is left alone, on purpose)
+        assert _threads_of(result["after"], "openblas") <= {1}
+    assert "OPENBLAS_NUM_THREADS" in result["marker"].split(",")
+    if not _threads_of(result["after"], "openblas"):
+        pytest.skip("no OpenBLAS with its own threads to raise")
+    # SciPy's own copy too: loaded before the count was raised
+    assert _threads_of(result["inside"], "openblas") == {2}
+    assert _threads_of(result["restored"], "openblas") == {1}
 
 
 def test_a_blas_thread_count_set_by_the_user_is_kept():
     _two_cores()
-    after, _, restored = _blas_after_import("cunumpy", OPENBLAS_NUM_THREADS="2")
-    assert after.startswith("[2] ")
-    assert "OPENBLAS_NUM_THREADS" not in after.split()[-1].split(",")
-    assert restored == "[2]"
+    result = _blas_after_import("cunumpy", OPENBLAS_NUM_THREADS="2")
+    if not _threads_of(result["after"], "openblas"):
+        pytest.skip("no OpenBLAS with its own threads")
+    assert _threads_of(result["after"], "openblas") == {2}
+    assert "OPENBLAS_NUM_THREADS" not in result["marker"].split(",")
+    assert _threads_of(result["restored"], "openblas") == {2}
+    # another library keeps cunumpy's default: an OpenBLAS setting does not exempt MKL
+    assert {n for api, _, n in result["after"] if api != "openblas"} <= {1}
 
 
 def test_the_variables_cunumpy_set_are_not_taken_for_the_users(monkeypatch):
