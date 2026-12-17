@@ -64,6 +64,24 @@ def _uses_openmp_runtime(source: str) -> bool:
     return "pyccel.stdlib.internal.openmp" in source
 
 
+#: The source line that gives a module its own extra compiler flags.
+FLAGS_DIRECTIVE = "# cunumpy: flags "
+
+
+def _module_flags(source: str) -> str:
+    """Return the flags of the module's ``# cunumpy: flags <flags>`` lines, joined.
+
+    A kernel that needs a build option the others do not (``-ffast-math`` for a
+    vectorised ``exp``) names it in its own source; the source is part of the key.
+    """
+    lines = (line.strip() for line in source.splitlines())
+    return " ".join(
+        " ".join(line[len(FLAGS_DIRECTIVE) :].split())
+        for line in lines
+        if line.startswith(FLAGS_DIRECTIVE)
+    )
+
+
 def _source_path(module: ModuleType) -> Path:
     source = inspect.getsourcefile(module)
     if source is None:
@@ -246,7 +264,9 @@ class PyccelCache:
     ``<PREFIX>_FLAGS`` passes extra flags to the C compiler (Pyccel's ``--flags``), such
     as ``-march=native`` for the machine at hand; they are part of the key too. None
     by default: such builds may not run on another CPU, and flags like ``-ffast-math``
-    change the rounding.
+    change the rounding. A module adds its own with a source line ``# cunumpy: flags
+    <flags>`` (before those of ``<PREFIX>_FLAGS``), for a kernel that needs an option
+    the others do not.
 
     Builds are published with an atomic rename: processes that compile the
     same module at the same time (MPI ranks on a cold cache) never see a
@@ -334,14 +354,14 @@ class PyccelCache:
         """Return the ``pyccel compile`` options of the builds.
 
         The package's `pyccel_args`, then ``CUNUMPY_PYCCEL_ARGS``, then
-        ``<PREFIX>_PYCCEL_ARGS`` (a later one wins), with the flags of
-        ``<PREFIX>_FLAGS`` appended and OpenMP as :meth:`openmp_enabled` says
-        (or as `module` needs).
+        ``<PREFIX>_PYCCEL_ARGS`` (a later one wins), with the flags of the
+        module's ``# cunumpy: flags`` lines and of ``<PREFIX>_FLAGS`` appended,
+        and OpenMP as :meth:`openmp_enabled` says (or as `module` needs).
 
         Parameters
         ----------
         module : module, optional
-            The kernel module, for its OpenMP setting.
+            The kernel module, for its flags and OpenMP setting.
 
         Returns
         -------
@@ -361,7 +381,12 @@ class PyccelCache:
                 (self.args_env, args_from_env(self.args_env)),
             ],
             language=self.language,
-        ).with_flags(self.flags())
+        )
+        if module is not None:
+            options = options.with_flags(
+                _module_flags(_source_path(module).read_text())
+            )
+        options = options.with_flags(self.flags())
         openmp = self.openmp_enabled() if module is None else self._openmp_for(module)
         return replace(options, openmp=options.openmp or openmp)
 

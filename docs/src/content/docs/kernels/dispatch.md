@@ -291,6 +291,9 @@ Python versions and the platform, so only the first run after an edit compiles:
   modules that call the OpenMP runtime;
 - `<NAME>_FLAGS` passes extra C compiler flags, such as `-march=native` (none by
   default: such a build may not run on another CPU); they are part of the key;
+- a module adds its own flags with a source line `# cunumpy: flags <flags>`, for
+  example `# cunumpy: flags -ffast-math` in a kernel whose `exp` should vectorise;
+  they come before those of `<NAME>_FLAGS` and are part of the key with the source;
 - builds are published with an atomic rename, so MPI ranks compiling the same
   module on a cold cache never load a partial build;
 - a new build is imported once in a subprocess before it is published; if that
