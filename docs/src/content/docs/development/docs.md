@@ -45,5 +45,5 @@ The code on the [Particle codes](/cunumpy/guides/particle-codes/) page is read f
 ## CI
 
 `.github/workflows/docs.yml` builds the site on every push and pull request with the shared
-workflow of starlight-theme, checks that the main pages exist, and deploys `devel` to GitHub
+workflow of maxpages, checks that the main pages exist, and deploys `devel` to GitHub
 Pages.
