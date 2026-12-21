@@ -175,12 +175,14 @@ MPI = (
 )  # mpi4py.MPI under mpirun/srun, else a serial stand-in (no MPI_Init)
 xp.mpi.launched_under_mpi()  # from the launcher env, without importing mpi4py
 xp.mpi.is_serial(MPI)  # True for the stand-in (re-exported from maybempi; MAYBEMPI=0/1)
-xp.mpi.mpi_is_cuda_aware(comm)  # collective, once at startup; remembered
+xp.mpi.detect_mpi_cuda_aware()  # library query (Open MPI / MPICH), remembered; unknown -> staged
+xp.mpi.mpi_is_cuda_aware(comm)  # collective probe, once at startup; remembered
 with xp.mpi.mpi_buffer(a) as buf:
-    comm.Send(buf, ...)  # host array, CUDA-aware device
+    comm.Send(buf, ...)  # host array, CUDA-aware device (non-contiguous packed on device)
 with xp.mpi.mpi_buffer(a, send=False, recv=True) as buf:
     ...  # array, or pinned staging copy
 xp.mpi.set_mpi_cuda_aware(True | False | None), xp.mpi.get_mpi_cuda_aware()
+xp.mpi.mpi_library_cuda_aware() -> bool | None  # pure query, no recording
 xp.mpi.exchange(
     comm, sends=[(send, dest, tag)], receives=[(recv, source, tag)]
 )  # waits for all transfers and GPU copy-back; MPI posting/wait errors abort comm
@@ -261,7 +263,9 @@ xp.set_backend("cupy")
 xp.cuda.bind_local_device()        # BEFORE `from mpi4py import MPI`; uses local_rank()
 from mpi4py import MPI
 xp.mpi.require_cuda_aware_mpi()   # collective; RuntimeError if MPI can't take device buffers
-xp.mpi.mpi_is_cuda_aware(comm=None) -> bool
+xp.mpi.mpi_is_cuda_aware(comm=None) -> bool  # collective probe
+xp.mpi.detect_mpi_cuda_aware() -> bool  # library query, recorded; unknown -> False
+xp.mpi.mpi_library_cuda_aware() -> bool | None  # library query only
 xp.mpi.local_rank() -> int        # node-local rank from launcher env vars
 xp.mpi.synchronize_for_mpi(*buffers)  # before every MPI call that touches device buffers
 ```

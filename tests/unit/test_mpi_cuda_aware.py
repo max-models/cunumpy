@@ -129,3 +129,56 @@ def test_probe_on_comm_world():
         pytest.skip("CuPy not installed or not functional")
     with xp.use_backend("cupy"):
         assert isinstance(xp.mpi.mpi_is_cuda_aware(), bool)
+
+
+@pytest.fixture
+def restore_cuda_aware():
+    recorded = mpi_module.get_mpi_cuda_aware()
+    yield
+    mpi_module.set_mpi_cuda_aware(recorded)
+
+
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_open_mpi_queries_mpix_query_cuda_support(monkeypatch, answer):
+    monkeypatch.setattr(mpi_module, "_mpi_vendor", lambda: "Open MPI")
+    monkeypatch.setattr(mpi_module, "_query_open_mpi_cuda_support", lambda: answer)
+    assert xp.mpi.mpi_library_cuda_aware() is answer
+
+
+@pytest.mark.parametrize("vendor", ["MPICH", "Cray MPICH"])
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("1", True), (" true ", True), ("0", False), ("", False), (None, False)],
+)
+def test_mpich_uses_mpich_gpu_support_enabled(monkeypatch, vendor, value, expected):
+    monkeypatch.setattr(mpi_module, "_mpi_vendor", lambda: vendor)
+    if value is None:
+        monkeypatch.delenv("MPICH_GPU_SUPPORT_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("MPICH_GPU_SUPPORT_ENABLED", value)
+    assert xp.mpi.mpi_library_cuda_aware() is expected
+
+
+def test_unknown_mpi_stages_through_the_host(monkeypatch, restore_cuda_aware):
+    monkeypatch.setattr(mpi_module, "_mpi_vendor", lambda: "mystery mpi")
+    mpi_module.set_mpi_cuda_aware(None)
+    assert xp.mpi.mpi_library_cuda_aware() is None
+    assert xp.mpi.detect_mpi_cuda_aware() is False
+    assert xp.mpi.get_mpi_cuda_aware() is False
+
+
+def test_detection_records_the_library_answer(monkeypatch, restore_cuda_aware):
+    mpi_module.set_mpi_cuda_aware(None)
+    monkeypatch.setattr(mpi_module, "_mpi_vendor", lambda: "Open MPI")
+    monkeypatch.setattr(mpi_module, "_query_open_mpi_cuda_support", lambda: True)
+    assert xp.mpi.detect_mpi_cuda_aware() is True
+    assert xp.mpi.get_mpi_cuda_aware() is True
+
+    monkeypatch.setattr(mpi_module, "_mpi_vendor", lambda: "Open MPI")
+    monkeypatch.setattr(mpi_module, "_query_open_mpi_cuda_support", lambda: None)
+    assert xp.mpi.detect_mpi_cuda_aware() is False
+    assert xp.mpi.get_mpi_cuda_aware() is False
+
+
+def test_without_initialized_mpi_the_answer_is_unknown():
+    assert mpi_module._mpi_vendor() is None
