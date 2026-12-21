@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import operator
+import os
+import sys
 from collections.abc import Generator, Iterable
 from contextlib import ExitStack, contextmanager
 from typing import Any
@@ -90,9 +92,9 @@ _MPI_CUDA_AWARE: bool | None = None
 def set_mpi_cuda_aware(value: bool | None) -> None:
     """Tell :func:`mpi_buffer` whether MPI can take device buffers.
 
-    :func:`mpi_is_cuda_aware` records the result of its probe itself; call
-    this when the answer is known otherwise (e.g. from the cluster
-    documentation, or to force host staging in a test).
+    :func:`detect_mpi_cuda_aware` and :func:`mpi_is_cuda_aware` record their
+    answers themselves; call this when the answer is known otherwise (e.g.
+    from the cluster documentation, or to force host staging in a test).
 
     Parameters
     ----------
@@ -120,8 +122,9 @@ def get_mpi_cuda_aware() -> bool | None:
     Returns
     -------
     bool or None
-        The answer recorded by :func:`mpi_is_cuda_aware` or
-        :func:`set_mpi_cuda_aware`; None if nothing was recorded.
+        The answer recorded by :func:`detect_mpi_cuda_aware`,
+        :func:`mpi_is_cuda_aware` or :func:`set_mpi_cuda_aware`; None if
+        nothing was recorded.
 
     Examples
     --------
@@ -129,6 +132,117 @@ def get_mpi_cuda_aware() -> bool | None:
     True
     """
     return _MPI_CUDA_AWARE
+
+
+def _mpi_vendor() -> str | None:
+    """Return the MPI implementation name, or None if MPI is not initialized."""
+    mpi = sys.modules.get("mpi4py.MPI")
+    if mpi is None:
+        return None
+    try:
+        if not mpi.Is_initialized():
+            return None
+        vendor = mpi.get_vendor()
+    except Exception:  # noqa: BLE001 - a mock or unusual mpi4py build
+        return None
+    if isinstance(vendor, (tuple, list)) and vendor:
+        return str(vendor[0])
+    return str(vendor) if vendor else None
+
+
+def _open_mpi_library_paths() -> list[str]:
+    """Return candidate paths of the loaded Open MPI library, best first."""
+    paths: list[str] = []
+    try:
+        with open("/proc/self/maps", encoding="utf-8") as maps:
+            for line in maps:
+                parts = line.split()
+                if len(parts) >= 6 and "libmpi" in parts[-1]:
+                    path = parts[-1]
+                    if path not in paths:
+                        paths.append(path)
+    except OSError:
+        pass
+    import ctypes.util
+
+    found = ctypes.util.find_library("mpi")
+    for name in (found, "libmpi.so"):
+        if name and name not in paths:
+            paths.append(name)
+    return paths
+
+
+def _query_open_mpi_cuda_support() -> bool | None:
+    """Call Open MPI's ``MPIX_Query_cuda_support``; None if it cannot be queried."""
+    import ctypes
+
+    for path in _open_mpi_library_paths():
+        try:
+            library = ctypes.CDLL(path)
+            query = getattr(library, "MPIX_Query_cuda_support", None)
+            if query is None:
+                continue
+            query.restype = ctypes.c_int
+            query.argtypes = []
+            return bool(query())
+        except Exception:  # noqa: BLE001, S112 - missing symbol, broken library
+            continue
+    return None
+
+
+def mpi_library_cuda_aware() -> bool | None:
+    """Ask the MPI library whether it can send and receive device buffers.
+
+    Uses Open MPI's ``MPIX_Query_cuda_support()`` when the library is Open MPI
+    (called through ctypes, as mpi4py does not wrap it), and
+    ``MPICH_GPU_SUPPORT_ENABLED`` (``1`` for yes) for MPICH and Cray MPICH.
+    Other libraries and failed queries return None, which callers treat as
+    "not known, stage through the host". No device buffers are sent and no
+    collective communication happens; MPI must be initialized.
+
+    Returns
+    -------
+    bool or None
+        Whether the library claims CUDA support, or None if that cannot be
+        determined.
+
+    See Also
+    --------
+    detect_mpi_cuda_aware : Query and record the answer; unknown -> False.
+    mpi_is_cuda_aware : Verify by exchanging a device buffer (collective).
+    """
+    vendor = _mpi_vendor()
+    if vendor is None:
+        return None
+    lowered = vendor.lower()
+    if "open mpi" in lowered or "openmpi" in lowered:
+        return _query_open_mpi_cuda_support()
+    if "mpich" in lowered or "cray" in lowered:
+        value = os.environ.get("MPICH_GPU_SUPPORT_ENABLED", "").strip().lower()
+        return value in {"1", "true", "yes", "on"}
+    return None
+
+
+def detect_mpi_cuda_aware() -> bool:
+    """Detect CUDA-aware MPI from the library and record the answer.
+
+    Calls :func:`mpi_library_cuda_aware`; an unknown library or a failed query
+    gives False, so device buffers are staged through the host. The result is
+    recorded as by :func:`set_mpi_cuda_aware`.
+
+    Returns
+    -------
+    bool
+        Whether device buffers can be handed straight to MPI.
+
+    See Also
+    --------
+    mpi_library_cuda_aware : Query the library without recording.
+    mpi_is_cuda_aware : Verify with a collective device-buffer exchange.
+    """
+    answer = mpi_library_cuda_aware() is True
+    set_mpi_cuda_aware(answer)
+    return answer
 
 
 def _pinned_or_host_empty(shape: tuple[int, ...], dtype: Any) -> np.ndarray:
@@ -250,6 +364,23 @@ class MPIStaging:
         finally:
             self._active = False
 
+    @contextmanager
+    def _device_lease(self, array: Any) -> Generator[Any, None, None]:
+        """Yield contiguous device storage for `array`, without any host copy."""
+        if self._active:
+            raise RuntimeError("MPI staging buffer is already in use")
+        if tuple(array.shape) != self.shape or np.dtype(array.dtype) != self.dtype:
+            raise ValueError("MPI staging shape and dtype must match the array")
+        device = array.device.id
+        if self._device is not None and device != self._device:
+            raise ValueError("MPI staging buffer is bound to another CUDA device")
+        self._device = device
+        self._active = True
+        try:
+            yield self._transfer_array(array)
+        finally:
+            self._active = False
+
 
 @contextmanager
 def mpi_buffer(
@@ -266,9 +397,12 @@ def mpi_buffer(
 
     One MPI call site for both backends and both kinds of MPI builds. A host
     array is yielded unchanged. A device array is yielded unchanged after
-    :func:`synchronize_for_mpi` when MPI is CUDA-aware; otherwise it is staged
-    through a host buffer (pinned when available), copied from the device
-    before the block (`send`) and back after it (`recv`), both counted by
+    :func:`synchronize_for_mpi` when MPI is CUDA-aware; a non-contiguous device
+    array is copied into a contiguous device buffer (reused through `staging`
+    when given) and written back to the original view for receives, never
+    through the host. Otherwise it is staged through a host buffer (pinned
+    when available), copied from the device before the block (`send`) and back
+    after it (`recv`), both counted by
     :func:`~cunumpy.profiling.count_transfers`. The copy-back has finished
     when the block ends. With nonblocking MPI, call ``request.Wait()`` inside
     the block.
@@ -283,7 +417,9 @@ def mpi_buffer(
         Whether MPI writes the buffer (copy host to device after the block).
     cuda_aware : bool, optional
         Whether MPI can take device buffers. None uses the answer recorded by
-        :func:`mpi_is_cuda_aware` or :func:`set_mpi_cuda_aware`.
+        :func:`detect_mpi_cuda_aware`, :func:`mpi_is_cuda_aware` or
+        :func:`set_mpi_cuda_aware`, querying the library if nothing is recorded
+        yet; an unknown library stages through the host.
     staging : MPIStaging, optional
         Reusable host storage; a new one is allocated for each call otherwise.
     stream : cupy.cuda.Stream, optional
@@ -297,13 +433,6 @@ def mpi_buffer(
     ------
     array
         The buffer to pass to MPI.
-
-    Raises
-    ------
-    RuntimeError
-        For a device array when `cuda_aware` is None and nothing was recorded:
-        call :func:`mpi_is_cuda_aware` (collective) once at startup, or
-        :func:`set_mpi_cuda_aware`.
 
     See Also
     --------
@@ -323,15 +452,36 @@ def mpi_buffer(
         return
     if cuda_aware is None:
         cuda_aware = _MPI_CUDA_AWARE
-    if cuda_aware is None:
-        raise RuntimeError(
-            "mpi_buffer(): it is not known whether MPI can take device buffers; "
-            "call xp.mpi.mpi_is_cuda_aware(comm) once at startup (every rank), or "
-            "xp.mpi.set_mpi_cuda_aware(True/False), or pass cuda_aware=",
-        )
+        if cuda_aware is None:
+            cuda_aware = detect_mpi_cuda_aware()
     if cuda_aware:
         synchronize_for_mpi(array, stream=stream, event=event)
-        yield array
+        if array.flags.c_contiguous:
+            yield array
+            return
+        if staging is None:
+            staging = MPIStaging(tuple(array.shape), array.dtype)
+        import cupy as cp
+
+        with cp.cuda.Device(array.device.id), staging._device_lease(array) as packed:
+            if send:
+                if _COUNTERS:
+                    _record(
+                        "device_copy",
+                        f"mpi_buffer({_describe(array)}) contiguous send",
+                        nbytes=_nbytes(array),
+                    )
+                packed[...] = array
+            cp.cuda.get_current_stream().synchronize()
+            yield packed
+            if recv:
+                if _COUNTERS:
+                    _record(
+                        "device_copy",
+                        f"mpi_buffer({_describe(array)}) contiguous recv",
+                        nbytes=_nbytes(array),
+                    )
+                array[...] = packed
         return
     if staging is None:
         staging = MPIStaging(tuple(array.shape), array.dtype)
@@ -401,12 +551,12 @@ def exchange(
 
     Notes
     -----
-    Receive buffers must not overlap each other or send buffers. Buffers
-    must be contiguous when passed directly to MPI. Each device buffer is
-    staged separately when MPI is not CUDA-aware. Empty iterables do no
-    communication; zero-length arrays still post MPI messages and require
-    matching operations on the peer. Self-transfers are supported when
-    matching sends and receives are supplied.
+    Receive buffers must not overlap each other or send buffers. Non-contiguous
+    device buffers are copied to a contiguous device buffer, not to the host.
+    Each device buffer is staged separately when MPI is not CUDA-aware. Empty
+    iterables do no communication; zero-length arrays still post MPI messages
+    and require matching operations on the peer. Self-transfers are supported
+    when matching sends and receives are supplied.
 
     All local buffers are prepared before posting any requests. Preparation
     errors propagate normally. Once posting starts, an exception during
@@ -488,8 +638,10 @@ def mpi_is_cuda_aware(comm: Any = None, *, method: str = "probe") -> bool:
     method : {"probe"}, optional
         Each rank sends a tiny device buffer to rank ``(rank + 1) % size``
         with ``Sendrecv``, checks what it received, and the ranks agree with
-        ``allreduce(op=LAND)``; any exception gives False. mpi4py does
-        not expose ``MPIX_Query_cuda_support``, so there is no other method.
+        ``allreduce(op=LAND)``; any exception gives False. For the non-collective
+        library query that does not send device buffers, see
+        :func:`mpi_library_cuda_aware`; :func:`detect_mpi_cuda_aware` uses it by
+        default.
 
     Returns
     -------
@@ -519,8 +671,8 @@ def mpi_is_cuda_aware(comm: Any = None, *, method: str = "probe") -> bool:
     """
     if method != "probe":
         raise ValueError(
-            f"Unknown method {method!r}; only 'probe' is available (mpi4py does "
-            "not expose a reliable CUDA support query).",
+            f"Unknown method {method!r}; only 'probe' is available (use "
+            "mpi_library_cuda_aware() for the library query).",
         )
     if not _device_buffers_in_use():
         return False

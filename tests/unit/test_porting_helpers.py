@@ -524,9 +524,8 @@ assert testing.FAKE_SKIP_REASON in testing.requires_cupy.kwargs["reason"]
 # as_device_array and the staging path of mpi_buffer
 d = xp.as_device_array([1.0, 2.0], dtype=np.float64)
 assert xp.is_gpu(d)
-with pytest.raises(RuntimeError, match="not known whether MPI"):
-    with xp.mpi.mpi_buffer(d):
-        pass
+with xp.mpi.mpi_buffer(d) as buf:  # unknown library: staged through the host
+    assert isinstance(buf, np.ndarray) and buf.tolist() == [1.0, 2.0]
 with xp.profiling.count_transfers() as counter:
     with xp.mpi.mpi_buffer(d, recv=True, cuda_aware=False) as buf:
         assert isinstance(buf, np.ndarray) and buf.tolist() == [1.0, 2.0]

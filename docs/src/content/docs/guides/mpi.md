@@ -75,11 +75,20 @@ comm = MPI.COMM_WORLD
 
 Only an MPI library built with CUDA support can send and receive CuPy arrays
 directly. A plain build reads the device pointer as a host address: the result
-is a segfault, or garbage values without any error. `require_cuda_aware_mpi()`
-performs a tiny `Sendrecv` of a device array on every rank, verifies the
-received values, and raises a `RuntimeError` with hints on getting a
-CUDA-aware build if it fails.
+is a segfault, or garbage values without any error.
 
+`mpi_library_cuda_aware()` asks the library without sending any device buffer:
+Open MPI through `MPIX_Query_cuda_support` and MPICH/Cray through
+`MPICH_GPU_SUPPORT_ENABLED` (`1` for yes). `detect_mpi_cuda_aware()` records
+that answer, with an unknown library treated as not CUDA-aware so that
+`mpi_buffer()` stages through the host. `mpi_buffer()` calls it on the first
+device buffer when nothing was recorded yet. An explicit
+`set_mpi_cuda_aware(True/False)` overrides it, as does an application's own
+environment variable, e.g. `PICNIC_CUDA_AWARE_MPI`.
+
+`require_cuda_aware_mpi()` is the stronger check: it performs a tiny
+`Sendrecv` of a device array on every rank, verifies the received values, and
+raises a `RuntimeError` with hints on getting a CUDA-aware build if it fails.
 The check is collective: call it once, on all ranks, at start-up. The boolean
 variant `mpi_is_cuda_aware(comm)` lets a program choose a fallback instead,
 such as staging buffers through the host:
@@ -89,8 +98,8 @@ if xp.cupy_backend and not xp.mpi.mpi_is_cuda_aware(comm):
     stage_through_host = True
 ```
 
-A segfault *inside* the check means the same as `False`: the MPI library is not
-CUDA-aware.
+A segfault *inside* the probe means the same as `False`: the MPI library is
+not CUDA-aware.
 
 ### 4. Synchronize before every MPI call
 
@@ -112,9 +121,10 @@ def exchange_halo(field, comm, left, right):
 ```
 
 Note that MPI buffers must be contiguous: rows of a C-ordered array are,
-columns are not (copy them with `xp.ascontiguousarray()` first). No
-synchronization is needed after MPI returns; kernels launched afterwards see
-the received data.
+columns are not (copy them with `xp.ascontiguousarray()` first, or use
+`mpi_buffer()` below, which packs non-contiguous device views on the device,
+never through the host). No synchronization is needed after MPI returns;
+kernels launched afterwards see the received data.
 
 ### 5. One call site for both MPI builds: `mpi_buffer`
 
@@ -123,7 +133,7 @@ the NumPy backend) stages device buffers through the host. `mpi_buffer()`
 does the right thing for each case, so the MPI call is written once:
 
 ```python
-xp.mpi.mpi_is_cuda_aware(comm)  # once at startup; the answer is remembered
+xp.mpi.detect_mpi_cuda_aware()  # or mpi_is_cuda_aware(comm) for a full probe
 
 with (
     xp.mpi.mpi_buffer(send_r) as sendbuf,
@@ -133,16 +143,18 @@ with (
 ```
 
 A host array is yielded as it is. A device array is yielded as it is (after
-`synchronize_for_mpi`) when MPI is CUDA-aware, and otherwise replaced by a
-pinned host copy: filled from the device before the block when `send=True`,
-copied back into the device array after the block when `recv=True`. A
-receive-only device buffer also waits for preceding device work before MPI
-writes into the host copy. The copies are counted by `count_transfers()`, so a
-GPU run with a plain MPI build is visible in the transfer report. To reuse
-pinned staging buffers instead of allocating them per call, pass an
-`xp.mpi.MPIStaging` (see [Execution helpers](/cunumpy/guides/execution-helpers/)). Without a recorded answer (no
-`mpi_is_cuda_aware()` call and no `set_mpi_cuda_aware()`), a device array
-raises instead of guessing.
+`synchronize_for_mpi`) when MPI is CUDA-aware; a non-contiguous device view is
+copied to a contiguous device buffer (not the host) and written back on
+receives. Otherwise the device array is replaced by a pinned host copy:
+filled from the device before the block when `send=True`, copied back into the
+device array after the block when `recv=True`. A receive-only device buffer
+also waits for preceding device work before MPI writes into the host copy. The
+copies are counted by `count_transfers()`, so a GPU run with a plain MPI build
+is visible in the transfer report. To reuse pinned staging buffers instead of
+allocating them per call, pass an `xp.mpi.MPIStaging` (see
+[Execution helpers](/cunumpy/guides/execution-helpers/)). Without a recorded
+answer, `mpi_buffer()` calls `detect_mpi_cuda_aware()` itself, staging through
+the host when the library is unknown.
 
 ### Exchange several buffers: `exchange`
 
@@ -162,8 +174,8 @@ Each entry is `(array, peer_rank, tag)`. The helper prepares every buffer,
 posts all receives followed by all sends, and waits before closing any
 context. `cuda_aware=` has the same meaning as for `mpi_buffer()`. Each
 device receive slice gets its own staging buffer when staging is needed.
-Receive buffers must not overlap each other or send buffers; buffers passed
-directly to MPI must be contiguous. Empty lists do nothing, while zero-length
+Receive buffers must not overlap each other or send buffers; non-contiguous
+device buffers are packed on the device for MPI. Empty lists do nothing, while zero-length
 arrays still send or receive messages and need matching peer operations.
 
 Preparation errors propagate before any local requests are posted. An error
@@ -216,5 +228,6 @@ print(f"rank {MPI.COMM_WORLD.rank}: local rank {xp.mpi.local_rank()}, device {de
 | --- | --- |
 | all ranks on a node run on GPU 0 | no device binding, or binding after `MPI_Init` |
 | segfault in the first `Send`/`Recv` of a CuPy array | MPI is not CUDA-aware; `require_cuda_aware_mpi()` turns this into a clear error |
+| device buffers staged through the host on a CUDA-aware MPI | the library query was unknown or overridden; check `detect_mpi_cuda_aware()` and `get_mpi_cuda_aware()` |
 | received data is occasionally stale or zero | missing `synchronize_for_mpi()` before the call |
 | `BufferError` or wrong values with array slices | non-contiguous buffer passed to MPI |

@@ -160,6 +160,50 @@ def test_default_sync_waits_for_each_device(device):
     assert sorted(log) == [("device_sync", 0), ("device_sync", 1)]
 
 
+def test_device_buffer_detects_the_library_when_unset(device, monkeypatch):
+    Array, _ = device
+    data = Array([1.0, 2.0])
+    monkeypatch.setattr(_mpi, "_MPI_CUDA_AWARE", None)
+    monkeypatch.setattr(_mpi, "mpi_library_cuda_aware", lambda: True)
+    with mpi_buffer(data) as buf:
+        assert buf is data
+    assert xp.mpi.get_mpi_cuda_aware() is True
+
+
+def test_cuda_aware_noncontiguous_device_buffer_is_packed_on_the_device(
+    device, monkeypatch
+):
+    Array, log = device
+    base = np.arange(12.0).reshape(6, 2)
+    data = Array(base[::2])
+    assert not data.values.flags.c_contiguous
+    staging = MPIStaging(data.shape, data.dtype)
+    with xp.profiling.count_transfers() as counter:
+        with staging.buffer(data, cuda_aware=True) as packed:
+            assert isinstance(packed, Array)
+            assert packed is not data
+            assert packed.values.flags.c_contiguous
+            packed.values[...] = [[10, 11], [12, 13], [14, 15]]
+            assert not isinstance(packed, np.ndarray)
+        with staging.buffer(data, send=False, recv=True, cuda_aware=True) as packed2:
+            assert packed2 is packed
+    assert counter.to_host == counter.to_device == 0
+    assert not any(entry[0] == "allocate" for entry in log)  # no host staging
+    assert log.count(("allocate_device",)) == 1
+    np.testing.assert_array_equal(data.values, [[10, 11], [12, 13], [14, 15]])
+    np.testing.assert_array_equal(base[1::2], [[2, 3], [6, 7], [10, 11]])
+
+
+def test_zero_length_device_buffers(device):
+    Array, _ = device
+    data = Array(np.zeros((0, 2)))
+    with mpi_buffer(data, cuda_aware=True) as buf:
+        assert buf is data
+    with mpi_buffer(data, recv=True, cuda_aware=False) as host:
+        assert isinstance(host, np.ndarray)
+        assert host.shape == (0, 2)
+
+
 def test_host_arrays_are_passed_through_and_invalid_staging_is_rejected():
     data = np.zeros(2)
     with MPIStaging(2, data.dtype).buffer(data) as buf:
