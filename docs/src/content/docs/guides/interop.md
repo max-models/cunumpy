@@ -30,8 +30,8 @@ from cunumpy.interop import jax as cj
 cj.enable_x64()  # keep float64, see below
 
 a = np.arange(4.0)
-jax_array = cj.to_jax(a)             # NumPy -> JAX
-back = cj.from_jax(jax_array)        # JAX -> NumPy
+jax_array = cj.to_jax(a)  # NumPy -> JAX
+back = cj.from_jax(jax_array)  # JAX -> NumPy
 device_array = cj.from_jax(jax_array, backend="cupy")  # JAX -> CuPy
 ```
 
@@ -107,14 +107,14 @@ each adapter reports whether the target keeps float64 on a device:
 import numpy as np
 from cunumpy.interop import jax as cj
 
-cj.enable_x64()               # jax_enable_x64, before creating JAX arrays
+cj.enable_x64()  # jax_enable_x64, before creating JAX arrays
 assert cj.supports_float64()
-cj.to_jax(np.arange(3.0))     # float64
+cj.to_jax(np.arange(3.0))  # float64
 cj.to_jax(np.arange(3.0), dtype="float32")  # explicit narrow
 
 cj.enable_x64(False)
-cj.supports_float64()         # False
-cj.to_jax(np.arange(3.0))     # TypeError: JAX would turn float64 into float32; ...
+cj.supports_float64()  # False
+cj.to_jax(np.arange(3.0))  # TypeError: JAX would turn float64 into float32; ...
 cj.to_jax(np.arange(3.0), dtype="float32")  # works
 ```
 
@@ -180,7 +180,7 @@ from cunumpy.interop import dlpack
 jax_array = jnp.arange(4.0)
 from_jax = dlpack.from_dlpack(jax_array)  # object with __dlpack__ -> NumPy/CuPy
 a = np.arange(4.0)
-capsule = dlpack.to_dlpack(a)             # raw DLPack capsule for a framework
+capsule = dlpack.to_dlpack(a)  # raw DLPack capsule for a framework
 ```
 
 `dlpack.from_dlpack(source, backend="numpy", copy=None)` takes an object
@@ -239,6 +239,7 @@ Here is a tiny cunumpy solver used by the gradient examples:
 ```python
 import cunumpy as xp
 
+
 def run_solver(frequency):
     """A stand-in for a simulation; returns a Python float objective."""
     t = xp.linspace(0.0, 1.0, 256)
@@ -260,6 +261,7 @@ from cunumpy.interop import jax as cj
 
 cj.enable_x64()
 
+
 @jax.jit
 def objective(frequency):
     return jax.pure_callback(
@@ -268,12 +270,15 @@ def objective(frequency):
         frequency,
     )
 
+
 @jax.custom_vjp
 def loss(frequency):
     return objective(frequency)
 
+
 def loss_fwd(frequency):
     return objective(frequency), (frequency,)
+
 
 def loss_bwd(residual, grad):
     (frequency,) = residual
@@ -282,9 +287,10 @@ def loss_bwd(residual, grad):
     derivative = (run_solver(f + eps) - run_solver(f - eps)) / (2 * eps)
     return (grad * cj.scalar(derivative),)
 
+
 loss.defvjp(loss_fwd, loss_bwd)
 
-value = objective(jnp.array(2 * np.pi))      # 0-d JAX scalar
+value = objective(jnp.array(2 * np.pi))  # 0-d JAX scalar
 gradient = jax.grad(loss)(jnp.array(2 * np.pi))  # 0-d JAX scalar
 ```
 
@@ -304,6 +310,7 @@ import numpy as np
 import torch
 from cunumpy.interop import torch as ct
 
+
 class SolverObjective(torch.autograd.Function):
     @staticmethod
     def forward(ctx, frequency):
@@ -318,10 +325,11 @@ class SolverObjective(torch.autograd.Function):
         derivative = (run_solver(f + eps) - run_solver(f - eps)) / (2 * eps)
         return grad_output * ct.scalar(derivative)
 
+
 frequency = torch.tensor(2 * np.pi, dtype=torch.float64, requires_grad=True)
-value = SolverObjective.apply(frequency)   # 0-d tensor with grad_fn
+value = SolverObjective.apply(frequency)  # 0-d tensor with grad_fn
 value.backward()
-frequency.grad                             # 0-d tensor, the solver derivative
+frequency.grad  # 0-d tensor, the solver derivative
 ```
 
 Converting a tensor back with `ct.from_torch` detaches autograd in the other
@@ -351,14 +359,17 @@ state = {
 data = cj.tree_to_jax(state)
 x, y = data["density"], data["energy"]
 
+
 def mse(params):
     slope, offset = params
     return jnp.mean((slope * x + offset - y) ** 2)
+
 
 @jax.jit
 def step(params):
     gradient = jax.grad(mse)(params)
     return params - 0.1 * gradient
+
 
 params = jnp.array([0.0, 0.0])
 for _ in range(2000):
@@ -413,11 +424,11 @@ import numpy as np
 from cunumpy.interop import mlx as cm
 
 a = np.arange(4.0, dtype=np.float32)
-value = cm.to_mlx(a, device=mx.cpu)     # MLX always copies into its memory
-assert cm.to_mlx(value) is value        # already an MLX array
-back = cm.from_mlx(value, copy=False)   # shares memory on Apple unified memory
+value = cm.to_mlx(a, device=mx.cpu)  # MLX always copies into its memory
+assert cm.to_mlx(value) is value  # already an MLX array
+back = cm.from_mlx(value, copy=False)  # shares memory on Apple unified memory
 
-energy = cm.to_mlx(np.array(1.5), device=mx.cpu)   # float64 kept on the CPU
+energy = cm.to_mlx(np.array(1.5), device=mx.cpu)  # float64 kept on the CPU
 # cm.to_mlx(np.array(1.5), device=mx.gpu)  # TypeError: MLX would turn float64 ...
 # cm.to_mlx(a, copy=False)                 # ValueError: MLX copies into its own memory
 ```

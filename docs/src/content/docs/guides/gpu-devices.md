@@ -80,9 +80,9 @@ accepts `shared_mem=` up to that limit and sets the opt-in size at launch.
 
 ```python
 nx = 2049
-if xp.cuda.shared_memory_fits(nx):          # nx * 8 <= 48 KiB on every GPU
-    shared_mem = 8 * nx                     # per-block grid, then one global add
-else:                                       # too big: tile the deposit or use atomics
+if xp.cuda.shared_memory_fits(nx):  # nx * 8 <= 48 KiB on every GPU
+    shared_mem = 8 * nx  # per-block grid, then one global add
+else:  # too big: tile the deposit or use atomics
     shared_mem = 0
 print(xp.cuda.max_shared_memory_per_block(opt_in=True))
 ```
