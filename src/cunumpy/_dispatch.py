@@ -123,12 +123,12 @@ def _compiled_loader(
     source: Path,
     name: str,
     reference: Callable[[], Callable[..., Any]],
-    include_dirs: tuple[str | Path, ...],
+    **options: Any,
 ) -> Callable[[], Callable[..., Any]]:
-    """Return the loader of a C or C++ host kernel, compiled on first use."""
+    """Return the loader of a C, C++ or Fortran host kernel, compiled on first use."""
 
     def load() -> Callable[..., Any]:
-        return compile_c(source, name, reference(), include_dirs)
+        return compile_c(source, name, reference(), **options)
 
     return load
 
@@ -358,6 +358,8 @@ class Kernel:
         host_options: Mapping[str, Any] | None = None,
         outputs: Sequence[int | str] | str | None = None,
         include_dirs: Sequence[str | Path] | None = None,
+        libraries: Sequence[str] = (),
+        library_dirs: Sequence[str | Path] = (),
         dispatch: str = "backend",
         compile_host: Callable[[Any], Any] | None = None,
         compile_c: Callable[..., Callable[..., Any]] | None = None,
@@ -369,10 +371,10 @@ class Kernel:
         """Build the kernel of one kernel folder.
 
         Each version of ``<name>`` in the folder is an implementation:
-        ``<name>_cpp.cpp`` gives ``"cpp"`` and ``<name>_c.c`` gives ``"c"``
-        (compiled with `compile_c` on first use, with the arguments of the
-        Pyccel version, see :class:`~cunumpy.kernels.CCache`),
-        ``<name><host_suffix>.py`` gives
+        ``<name>_cpp.cpp`` gives ``"cpp"``, ``<name>_c.c`` gives ``"c"`` and
+        ``<name>_f.f90`` gives ``"fortran"`` (compiled with `compile_c` on first
+        use, with the arguments of the Pyccel version, see
+        :class:`~cunumpy.kernels.CCache`), ``<name><host_suffix>.py`` gives
         ``"pyccel"`` (compiled with `compile_host` on first use) and
         ``"python"`` (uncompiled),
         ``<name>_numba.py`` gives ``"numba"``, ``<name>_numpy.py`` gives
@@ -416,8 +418,15 @@ class Kernel:
             :func:`~cunumpy.kernels.outputs_from_annotations`). An
             ``"outputs"`` entry of `host_options` takes precedence.
         include_dirs : sequence of str or Path, optional
-            Include directories of the CUDA kernel besides the folder; by
-            default the directory containing the top-level package.
+            Include directories of the CUDA, C, C++ and Fortran kernels besides
+            the folder (a relative one is relative to it); by default the
+            directory containing the top-level package.
+        libraries : sequence of str, optional
+            External libraries the C, C++ and Fortran kernels are linked with, by
+            linker name (``["lapack", "blas"]``).
+        library_dirs : sequence of str or Path, optional
+            Directories of the `libraries` outside the system's (a relative one
+            is relative to the folder).
         dispatch : {"backend", "arrays"}, optional
             Passed on to :class:`~cunumpy.kernels.Kernel`.
         compile_host : callable, optional
@@ -425,11 +434,11 @@ class Kernel:
             ``pyccel.epyccel`` with a cache); cunumpy compiles nothing itself.
             If it raises, the ``"pyccel"`` implementation is unavailable.
         compile_c : callable, optional
-            ``compile_c(source, name, reference, include_dirs)`` returns the
-            compiled C or C++ kernel (:meth:`CCache.compile
-            <cunumpy.kernels.CCache.compile>`); without it ``<name>_c.c`` and
-            ``<name>_cpp.cpp`` are ignored. If it raises, that implementation
-            (``"c"`` or ``"cpp"``) is unavailable and a call runs the next one.
+            ``compile_c(source, name, reference, include_dirs=..., libraries=...,
+            library_dirs=...)`` returns the compiled C, C++ or Fortran kernel
+            (:meth:`CCache.compile <cunumpy.kernels.CCache.compile>`); without it
+            ``<name>_c.c``, ``<name>_cpp.cpp`` and ``<name>_f.f90`` are ignored.
+            If it raises, that implementation is unavailable and a call runs the next one.
         extra_implementations : mapping, optional
             Loaders of further host implementations by name, e.g.
             ``{"numpy": lambda: push_numpy}``.
@@ -510,6 +519,7 @@ class Kernel:
 
         if include_dirs is None:
             include_dirs = (_source_root(package),)
+        include_dirs = tuple(folder / directory for directory in include_dirs)
         loaders: dict[str, Callable[[], Callable[..., Any]]] = {
             "python": python,
             "pyccel": pyccel if compile_host is not None else python,
@@ -518,10 +528,17 @@ class Kernel:
             for implementation, file in (
                 ("cpp", f"{name}_cpp.cpp"),
                 ("c", f"{name}_c.c"),
+                ("fortran", f"{name}_f.f90"),
             ):
                 if (folder / file).is_file():
                     loaders[implementation] = _compiled_loader(
-                        compile_c, folder / file, name, python, tuple(include_dirs)
+                        compile_c,
+                        folder / file,
+                        name,
+                        python,
+                        include_dirs=include_dirs,
+                        libraries=tuple(libraries),
+                        library_dirs=tuple(folder / d for d in library_dirs),
                     )
         for implementation in ("numba", "numpy"):
             if (folder / f"{name}_{implementation}.py").is_file():
@@ -544,7 +561,7 @@ class Kernel:
             for key in ("block_size", "n_threads_from", "debug")
             if key in cuda_options
         }
-        cuda_options["include_dirs"] = tuple(include_dirs)
+        cuda_options["include_dirs"] = include_dirs
         cuda_path = folder / f"{name}{cuda_suffix}"
         if cuda_suffix == "_cuda.cu":
             alternative = folder / f"{name}{CUDA_C_SUFFIX}"
@@ -909,7 +926,7 @@ class Kernel:
     def compile_host(self) -> dict[str, BaseException | None]:
         """Compile the host kernels now: every compiled version, not only the selected one.
 
-        The C++, C and Pyccel versions the kernel has are built (or loaded from
+        The C++, C, Fortran and Pyccel versions the kernel has are built (or loaded from
         their caches); NumPy, numba and Python versions need no build. A
         failure is returned, not raised, and the kernel still falls back at a
         call as before.
@@ -917,8 +934,8 @@ class Kernel:
         Returns
         -------
         dict of str to Exception or None
-            By implementation name (``"cpp"``, ``"c"``, ``"pyccel"``), None if
-            it was built, else the error; empty if the kernel has nothing to
+            By implementation name (``"cpp"``, ``"c"``, ``"fortran"``,
+            ``"pyccel"``), None if it was built, else the error; empty if the kernel has nothing to
             compile.
         """
         host = self._host_kernel.kernel

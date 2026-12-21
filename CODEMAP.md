@@ -38,7 +38,7 @@ src/cunumpy/
   _metal_kernel.py     MetalKernel: Metal Shading Language on Apple GPUs through MLX
   _kernel_package.py   KernelPackage (shared cache and launch options of one package), source_roots
   _pyccel_cache.py     PyccelCache: `pyccel compile` in a subprocess, on-disk build cache
-  _c_kernels.py        CCache: `<name>_c.c` and `<name>_cpp.cpp` host kernels built with the system compilers
+  _c_kernels.py        CCache: `<name>_c.c`, `<name>_cpp.cpp` and `<name>_f.f90` host kernels built with the system compilers
   _emulation.py        run CUDA C kernels on the CPU as C++ (tests without a GPU)
   _fake_cupy.py, _fake_cupy_impl.py, _fake_cupyx.py, _fake_cupyx_jit.py   strict host-memory CuPy stand-in
   _transfers.py        transfer event recording behind count_transfers/assert_no_transfers
@@ -72,7 +72,7 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
 | `Kernel` | `src/cunumpy/_dispatch.py` | Host kernel + up to three device kernels; `__call__`, `from_folder`, `resolve`, `selected`, `compile`, `check_signature`. |
 | `KernelCatalog` | `src/cunumpy/_dispatch.py` | Mapping of the kernels of a package; `from_package`, `register`, `summary`, `check_signatures`, `compile_all`. |
 | `PyccelKernel` | `src/cunumpy/_kernel.py` | Host kernel callable with CuPy arrays: copies inputs to host and declared `outputs` back. |
-| `HostImplementations`, `CompiledHostKernel` | `src/cunumpy/_kernel.py` | Lazy loaders of c/pyccel/numba/numpy/python versions; compile-on-first-call with fallback. |
+| `HostImplementations`, `CompiledHostKernel` | `src/cunumpy/_kernel.py` | Lazy loaders of cpp/c/fortran/pyccel/numba/numpy/python versions; compile-on-first-call with fallback. |
 | `set_/use_/get_host_kernel_implementation`, `..._device_kernel_implementation` | `src/cunumpy/_kernel.py` | Global choice of implementation (`HOST_IMPLEMENTATIONS`, `DEVICE_IMPLEMENTATIONS`). |
 | `as_kernel_array`, `kernel_output(s)`, `outputs_from_annotations` | `src/cunumpy/_kernel.py` | Bring kernel arguments to the side of a main array; find written arguments from annotations. |
 | `CudaKernel`, `BoundLaunch`, `CudaKernelVariants` | `src/cunumpy/_cuda_kernel.py` | CUDA C kernel: parse signature, check/cast arguments, compile on first call; `from_file`, `bind`, `compile`, `launch_shape`. |
@@ -82,7 +82,7 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
 | `MetalKernel` | `src/cunumpy/_metal_kernel.py` | MSL kernel through MLX, NumPy float32 in/out; not part of `Kernel` dispatch. |
 | `KernelPackage` | `src/cunumpy/_kernel_package.py` | One per downstream package: `cache` (PyccelCache), `c_cache`, `options`, `from_folder`, `metal_kernel`. |
 | `PyccelCache` | `src/cunumpy/_pyccel_cache.py` | Builds a module with `pyccel compile`, keyed on source + deps + versions; callable as `compile_host`. |
-| `CCache` | `src/cunumpy/_c_kernels.py` | Builds `<name>_c.c` (`CC`) or `<name>_cpp.cpp` (`CXX`, C++17) with a generated Python wrapper; `compile`. Pyccel `TypeVar` kernels get one instance per element type, chosen at the call. |
+| `CCache` | `src/cunumpy/_c_kernels.py` | Builds `<name>_c.c` (`CC`) `<name>_cpp.cpp` (`CXX`, C++17) or `<name>_f.f90` (`FC`) with a generated Python wrapper, linked with the folder's `libraries`; `compile`. Pyccel `TypeVar` kernels get one instance per element type, chosen at the call. |
 | `count_transfers`, `assert_no_transfers`, `TransferBudget` | `src/cunumpy/_transfers.py` | Record transfer/sync/fallback events while active. |
 | `HostStaging`, `to_host_async`, `DeviceMirror`, `DeviceCopies` | `_staging.py`, `_mirror.py`, `_device_copies.py` | Non-blocking device-to-host copies; device copy of a host buffer; cached device tables. |
 | `mpi_buffer`, `exchange`, `MPIStaging`, `mpi_is_cuda_aware` | `src/cunumpy/_mpi.py` | MPI with device buffers (CUDA-aware or pinned staging). |
@@ -105,7 +105,7 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
 3. **Kernels: writing.** A downstream package keeps one folder per kernel
    (`<pkg>/kernels/<name>/`) with `<name>_pyccel.py` (host, Pyccel-compatible Python; the
    suffix is `_kernels` by default in `Kernel.from_folder`, `_pyccel` in `KernelPackage`),
-   optionally `<name>_cpp.cpp`, `<name>_c.c`, `<name>_numba.py`, `<name>_numpy.py`, `<name>_cuda.cu` (or
+   optionally `<name>_cpp.cpp`, `<name>_c.c`, `<name>_f.f90`, `<name>_numba.py`, `<name>_numpy.py`, `<name>_cuda.cu` (or
    `_cuda_c.cu`), `<name>_cupy_jit.py`, `<name>_numba_cuda.py`, `<name>_test_args.py`. Its
    `__init__.py` calls `KERNEL_PACKAGE.from_folder(__name__)` (a `KernelPackage` in
    `<pkg>/kernels/__init__.py`), or `xp.kernels.Kernel.from_folder(...)` directly.
@@ -113,8 +113,8 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
    parses the `.cu` signature and sets up loaders in a `HostImplementations`. The Pyccel version
    is compiled at its first host call by `PyccelCache.compile` (`pyccel compile` in a
    subprocess, test-imported in another subprocess, published by atomic rename under
-   `~/.cache/<name>/kernels`). C and C++ versions by `CCache`. A failed build is recorded in `errors`
-   and the next implementation runs (order cpp, c, pyccel, numba, numpy, then python with a
+   `~/.cache/<name>/kernels`). C, C++ and Fortran versions by `CCache`. A failed build is recorded in `errors`
+   and the next implementation runs (order cpp, c, fortran, pyccel, numba, numpy, then python with a
    warning). CUDA C is compiled by NVRTC through CuPy on the first launch (`CudaKernel.compile`),
    with a hash of the included headers in the options so header edits recompile.
 5. **Kernels: dispatch.** `Kernel.__call__` picks host or device: `dispatch="backend"` (default
@@ -138,7 +138,7 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
 - Device implementation order → `src/cunumpy/_kernel.py` (`DEVICE_KERNEL_ORDER`, `set_device_kernel_implementation`) and `Kernel._device_kernel` in `_dispatch.py`.
 - Which arguments are copied back after a host fallback → `PyccelKernel` in `src/cunumpy/_kernel.py` (`outputs`), `outputs_from_annotations`.
 - Pyccel build cache, keys, OpenMP and compiler flags → `src/cunumpy/_pyccel_cache.py` (`PyccelCache.build_key`, `compile`, `dependencies`).
-- C host kernels and their generated wrapper → `src/cunumpy/_c_kernels.py` (`c_signature`, `wrapper_source`, `instances_source` for generic C++ kernels, `CCache`).
+- C, C++ and Fortran host kernels and their generated wrapper → `src/cunumpy/_c_kernels.py` (`c_signature`, `wrapper_source`, `instances_source` for generic C++ kernels, `CCache`).
 - CUDA argument checks, struct packing, launch config → `src/cunumpy/_cuda_kernel.py` (`CudaKernel`, `CudaStruct`, `parse_cuda_signature`, `_LaunchConfig`).
 - Device-side helpers (indexing, atomics, reductions, RNG, Morton) → `src/cunumpy/cuda/include/cunumpy/*.cuh`; host twins in `_philox.py`, `_morton.py`.
 - Python-written CUDA kernels → `src/cunumpy/_python_kernels.py`.

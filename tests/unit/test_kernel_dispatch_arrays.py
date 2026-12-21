@@ -469,7 +469,7 @@ def test_a_package_setting_does_not_reach_another_package(self_declaring_package
     finally:
         xp.kernels.set_host_kernel_implementation(None)
     with pytest.raises(ValueError, match="kernel implementation must be one of"):
-        xp.kernels.set_host_kernel_implementation("fortran")
+        xp.kernels.set_host_kernel_implementation("cobol")
 
 
 def test_default_skips_unavailable_implementations():
@@ -552,7 +552,7 @@ def test_invalid_host_kernel_implementation_environment_variable():
     import subprocess
 
     code = "import cunumpy as xp; print(xp.kernels.get_host_kernel_implementation())"
-    env = {**os.environ, "CUNUMPY_HOST_KERNEL_IMPLEMENTATION": "fortran"}
+    env = {**os.environ, "CUNUMPY_HOST_KERNEL_IMPLEMENTATION": "cobol"}
     env["PYTHONPATH"] = str(Path(xp.__file__).parents[1])
     failed = subprocess.run(
         [sys.executable, "-c", code],

@@ -174,8 +174,9 @@ kernel instead of in mappings keyed by name.
 ### Several host implementations
 
 Every file of the folder is one implementation; only the host side has a
-choice. A call with host arrays runs the first available of `"pyccel"`,
-`"numba"` and `"numpy"` (an implementation is unavailable if it fails to
+choice. A call with host arrays runs the first available of `"cpp"`, `"c"`
+(see [C and C++ host kernels](/cunumpy/kernels/c-kernel/)), `"fortran"`
+([Fortran host kernels](/cunumpy/kernels/fortran-kernel/)), `"pyccel"`, `"numba"` and `"numpy"` (an implementation is unavailable if it fails to
 compile or import), and the uncompiled `"python"` version, with a warning, if
 none is. Device arrays run the CUDA kernel. To choose, use the same pattern as
 for the array backend:
@@ -351,8 +352,8 @@ before starting MPI ranks, compile the catalog's host kernels:
 results = catalog.compile_host(jobs=8)  # {"push": {"c": None, "pyccel": None}, ...}
 ```
 
-`Kernel.compile_host()` builds every compiled version a kernel has (C++, C and
-Pyccel; a kernel with a C version runs its Pyccel one for strided arrays, so both
+`Kernel.compile_host()` builds every compiled version a kernel has (C++, C, Fortran
+and Pyccel; a kernel with a C or Fortran version runs its Pyccel one for strided arrays, so both
 are built), not only the one a call would select; it returns the error of each
 version that fails instead of raising. From the shell, `cunumpy compile` does
 this for every installed package (see "Compiling every package ahead of the

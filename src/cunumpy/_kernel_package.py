@@ -123,7 +123,7 @@ class KernelPackage:
         self.name = name
         #: The on-disk build cache of the package's Pyccel kernels.
         self.cache = PyccelCache(name, env_prefix=env_prefix, pyccel_args=pyccel_args)
-        #: The on-disk build cache of the package's C kernels (``<name>_c.c``).
+        #: The on-disk build cache of the package's C, C++ and Fortran kernels.
         self.c_cache = CCache(name, env_prefix=env_prefix)
         self.host_suffix = host_suffix
         self.dispatch = dispatch
@@ -165,8 +165,9 @@ class KernelPackage:
             Passed on to :meth:`Kernel.from_folder
             <cunumpy.kernels.Kernel.from_folder>`, replacing the package's
             :attr:`options` of the same name (e.g. ``n_threads_from`` for a
-            kernel whose first array is not a per-marker array, or
-            ``include_dirs=xp.kernels.source_roots(...)``).
+            kernel whose first array is not a per-marker array,
+            ``include_dirs=xp.kernels.source_roots(...)``, or
+            ``libraries=["blas"]`` for a C or Fortran kernel that calls BLAS).
 
         Returns
         -------

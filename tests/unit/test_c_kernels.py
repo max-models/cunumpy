@@ -256,6 +256,22 @@ def test_the_flags_and_openmp_are_part_of_the_key(tmp_path, monkeypatch):
 
 
 @needs_compiler
+def test_a_kernel_named_like_a_libm_function_is_the_one_called(tmp_path, monkeypatch):
+    def gamma(x: "float[:]", y: float) -> None: ...
+
+    monkeypatch.setenv("CPKG_TEST_KERNEL_CACHE", str(tmp_path / "cache"))
+    source = tmp_path / "gamma_c.c"
+    source.write_text(
+        "#include <stdint.h>\n"
+        "void gamma(double *x, const int64_t *x_shape, double y)\n"
+        "{ x[x_shape[0] - 1] = y; }\n"
+    )
+    x = np.zeros(2)
+    xp.kernels.CCache("cpkg-test").compile(source, "gamma", gamma)(x, 3.0)
+    assert x.tolist() == [0.0, 3.0]
+
+
+@needs_compiler
 def test_a_failing_build_falls_back_to_pyccel(tmp_path, monkeypatch):
     kernel, _ = _package(tmp_path, monkeypatch, c_source="this is not C\n")
     host = kernel.host_kernel.kernel

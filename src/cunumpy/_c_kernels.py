@@ -1,4 +1,4 @@
-"""C and C++ host kernels: ``<name>_c.c`` or ``<name>_cpp.cpp`` compiled with the system compiler, called like Pyccel's.
+"""C, C++ and Fortran host kernels: ``<name>_c.c``, ``<name>_cpp.cpp`` or ``<name>_f.f90``, called like Pyccel's.
 
 A kernel folder may hold a C version of its host kernel next to the Pyccel one,
 for loops that the compiler must vectorise (Pyccel's generated C reads arrays
@@ -24,13 +24,20 @@ Arrays must be C-contiguous; the function returns ``void``. A C++ version
 (``<name>_cpp.cpp``, compiled as C++17 with ``CXX``) declares the function
 ``extern "C"`` and may use templates, classes and the standard library inside.
 
+A Fortran version (``<name>_f.f90``, compiled with ``FC``) is a subroutine
+declared ``bind(C)`` that takes the C parameters: scalars with the ``value``
+attribute and the kinds of ``iso_c_binding``, each array followed by its shape,
+an ``integer(c_int64_t)`` array. The memory is in C order, so the array is
+declared with its axes reversed: ``"float[:,:]"`` is ``real(c_double) ::
+x(x_shape(2), x_shape(1))`` and Python's ``x[i, j]`` is ``x(j + 1, i + 1)``.
+
 A kernel generic over the element type, annotated as Pyccel takes it with a
 ``TypeVar`` (``T = TypeVar("T", "float32[:]", "float64[:]")`` and ``x: "T"``),
 has one instance per element type, chosen at each call from the array the
 type variable is first used for. The C version defines one function per
 instance, named after the element types (``push_float32``, ``push_float64``;
-with two type variables ``push_float32_float64`` and so on); the C++ version
-defines ``push`` as a function template, not ``extern "C"``, instantiated by
+with two type variables ``push_float32_float64`` and so on), and so does the
+Fortran version; the C++ version defines ``push`` as a function template, not ``extern "C"``, instantiated by
 deduction from the pointer types (``template <typename T> void push(T *x,
 const int64_t *x_shape, double dt)``).
 
@@ -104,13 +111,17 @@ _CANONICAL = {"float": "float64", "int": "int64"}
 
 _ANNOTATION = re.compile(r"^\s*(\w+)\s*(?:\[\s*([:,\s]*)\])?\s*$")
 
-#: Default flags of the builds; ``<PREFIX>_C_FLAGS`` replaces them.
 #: Suffixes of C++ sources, compiled with ``CXX`` as :data:`CXX_STANDARD`.
 CXX_SUFFIXES = (".cpp", ".cc", ".cxx")
 
 #: The C++ standard of C++ kernels.
 CXX_STANDARD = "-std=c++17"
 
+#: Suffix of Fortran sources, compiled with ``FC``.
+FORTRAN_SUFFIX = ".f90"
+
+#: Default flags of the builds; ``<PREFIX>_C_FLAGS`` replaces them for C and C++,
+#: ``<PREFIX>_FORTRAN_FLAGS`` for Fortran.
 DEFAULT_FLAGS = "-O3 -march=native"
 
 #: Format version of the generated wrapper; part of the build key.
@@ -637,11 +648,14 @@ def instances_source(source: Path, name: str, signature: CSignature) -> str:
     return f'#include <cstdint>\n#include "{source}"\n\n' + "\n".join(functions)
 
 
-_INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
+#: ``#include "file"`` of C, and Fortran's ``include 'file'``.
+_INCLUDE = re.compile(
+    r"""^\s*#?\s*include\s*["']([^"']+)["']""", re.MULTILINE | re.IGNORECASE
+)
 
 
 def _included_sources(source: Path, include_dirs: Sequence[Path]) -> dict[str, str]:
-    """Return the text of every ``#include "..."`` reachable from ``source`` (for the build key)."""
+    """Return the text of every included file (:data:`_INCLUDE`) reachable from ``source`` (for the build key)."""
     found: dict[str, str] = {}
     pending = [source]
     while pending:
@@ -664,7 +678,14 @@ def _is_cxx(source: Path) -> bool:
     return source.suffix in CXX_SUFFIXES
 
 
+def _is_fortran(source: Path) -> bool:
+    """Whether ``source`` is Fortran (by its suffix, :data:`FORTRAN_SUFFIX`)."""
+    return source.suffix == FORTRAN_SUFFIX
+
+
 def _language(source: Path) -> str:
+    if _is_fortran(source):
+        return "Fortran"
     return "C++" if _is_cxx(source) else "C"
 
 
@@ -679,14 +700,30 @@ def _cpu_identity() -> str:
     return (model.group(1) if model else "") + (flags.group(1) if flags else "")
 
 
+#: How to get a Fortran compiler, for the error without one.
+NO_FORTRAN_HINT = (
+    ": install a Fortran compiler (`apt install gfortran`, `brew install gcc`), "
+    "or name one in FC"
+)
+
+
+def _links(command: list[str], directory: Path) -> bool:
+    """Whether the linker command, which only names a library, succeeds."""
+    result = subprocess.run(
+        [*command, "-o", str(directory / "probe")], capture_output=True, check=False
+    )
+    return result.returncode == 0
+
+
 class CCache:
-    """Compile C host kernels on first use and keep the builds on disk.
+    """Compile C, C++ and Fortran host kernels on first use and keep the builds on disk.
 
     The builds live next to the Pyccel ones (``<PREFIX>_KERNEL_CACHE``, default
     ``~/.cache/<name>/kernels``), under ``c/``. ``<PREFIX>_C_FLAGS`` replaces
-    the default flags :data:`DEFAULT_FLAGS`; ``<PREFIX>_OPENMP=0`` builds
-    without OpenMP; ``CC`` names the compiler (``cc`` by default). A build is
-    imported once in a subprocess before it is published, as Pyccel builds are.
+    the default flags :data:`DEFAULT_FLAGS` of C and C++,
+    ``<PREFIX>_FORTRAN_FLAGS`` those of Fortran; ``<PREFIX>_OPENMP=0`` builds
+    without OpenMP; ``CC``, ``CXX`` and ``FC`` name the compilers (``cc``,
+    ``c++`` and ``gfortran`` by default). A build is imported once in a subprocess before it is published, as Pyccel builds are.
 
     Parameters
     ----------
@@ -709,8 +746,13 @@ class CCache:
 
     @property
     def flags_env(self) -> str:
-        """Name of the environment variable replacing the default flags."""
+        """Name of the environment variable replacing the default C and C++ flags."""
         return f"{self.env_prefix}_C_FLAGS"
+
+    @property
+    def fortran_flags_env(self) -> str:
+        """Name of the environment variable replacing the default Fortran flags."""
+        return f"{self.env_prefix}_FORTRAN_FLAGS"
 
     def compiler(self) -> list[str]:
         """Return the C compiler command (``CC``, default ``cc``)."""
@@ -720,12 +762,29 @@ class CCache:
         """Return the C++ compiler command (``CXX``, default ``c++``)."""
         return shlex.split(os.environ.get("CXX", "c++"))
 
+    def fortran_compiler(self) -> list[str]:
+        """Return the Fortran compiler command (``FC``, default ``gfortran``)."""
+        return shlex.split(os.environ.get("FC", "gfortran"))
+
     def flags(self) -> list[str]:
         """Return the optimisation flags (``<PREFIX>_C_FLAGS`` or :data:`DEFAULT_FLAGS`) and OpenMP."""
         flags = shlex.split(os.environ.get(self.flags_env, DEFAULT_FLAGS))
         if self.openmp_enabled() and sys.platform != "darwin":
             flags.append("-fopenmp")
         return flags
+
+    def fortran_flags(self) -> list[str]:
+        """Return the Fortran flags (``<PREFIX>_FORTRAN_FLAGS`` or :data:`DEFAULT_FLAGS`) and OpenMP.
+
+        OpenMP also on macOS: unlike Apple's clang, gfortran brings its runtime.
+
+        Returns
+        -------
+        list of str
+            The compiler arguments.
+        """
+        flags = shlex.split(os.environ.get(self.fortran_flags_env, DEFAULT_FLAGS))
+        return [*flags, "-fopenmp"] if self.openmp_enabled() else flags
 
     def openmp_enabled(self) -> bool:
         """Whether builds use OpenMP (``<PREFIX>_OPENMP=0`` turns it off)."""
@@ -741,7 +800,7 @@ class CCache:
         return Path(tempfile.gettempdir()) / f"{self.name}-kernels" / "c"
 
     @staticmethod
-    def _compiler_version(compiler: list[str]) -> str:
+    def _compiler_version(compiler: list[str], hint: str = "") -> str:
         try:
             result = subprocess.run(
                 [*compiler, "--version"],
@@ -750,26 +809,37 @@ class CCache:
                 check=False,
             )
         except OSError as error:
-            raise RuntimeError(f"no compiler {' '.join(compiler)!r}") from error
+            raise RuntimeError(f"no compiler {' '.join(compiler)!r}{hint}") from error
         return result.stdout.splitlines()[0] if result.stdout else ""
 
     def build_key(
-        self, source: Path, wrapper: str, include_dirs: Sequence[Path]
+        self,
+        source: Path,
+        wrapper: str,
+        include_dirs: Sequence[Path],
+        libraries: Sequence[str] = (),
+        library_dirs: Sequence[Path] = (),
     ) -> str:
         """Return a hash of what the build depends on.
 
         The sources (the kernel, the headers it includes, the wrapper), the
-        compilers (also ``CXX`` for a C++ source) and their flags, the Python
+        compilers (also ``CXX`` for a C++ source, ``FC`` for a Fortran one),
+        their versions and flags, the names of the libraries and the library and
+        include directories (not the contents of the libraries), the Python
         version, and the CPU when the flags tune for it.
 
         Parameters
         ----------
         source : Path
-            The C or C++ source.
+            The C, C++ or Fortran source.
         wrapper : str
             The generated wrapper source.
         include_dirs : sequence of Path
             The include directories.
+        libraries : sequence of str, optional
+            The libraries the kernel is linked with.
+        library_dirs : sequence of Path, optional
+            The directories they are searched in.
 
         Returns
         -------
@@ -787,6 +857,8 @@ class CCache:
             " ".join(flags),
             sys.version,
             sysconfig.get_config_var("EXT_SUFFIX") or "",
+            repr([[str(d) for d in include_dirs], list(libraries)]),
+            repr([str(d) for d in library_dirs]),
         ]
         if _is_cxx(source):
             compiler = self.cxx_compiler()
@@ -794,6 +866,14 @@ class CCache:
                 CXX_STANDARD,
                 " ".join(compiler),
                 self._compiler_version(compiler),
+            ]
+        if _is_fortran(source):
+            compiler = self.fortran_compiler()
+            flags = [*flags, *self.fortran_flags()]
+            parts += [
+                " ".join(compiler),
+                self._compiler_version(compiler, NO_FORTRAN_HINT),
+                " ".join(self.fortran_flags()),
             ]
         if any("native" in flag for flag in flags):
             parts.append(_cpu_identity())
@@ -807,6 +887,8 @@ class CCache:
         include_dirs: Sequence[Path],
         staging: Path,
         instances: str | None = None,
+        libraries: Sequence[str] = (),
+        library_dirs: Sequence[Path] = (),
     ) -> Path:
         build = staging / "build"
         build.mkdir()
@@ -818,10 +900,14 @@ class CCache:
             kernel_source = build / f"{stem}_instances.cpp"
             kernel_source.write_text(instances)
         suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
+        # the wrapper must call this kernel, not a function of that name in another image
+        # (libm's `gamma`; on macOS another kernel, with a wrapper as FC=mpifort that links
+        # with a flat namespace)
         link = (
             ["-bundle", "-undefined", "dynamic_lookup"]
+            + [f"-Wl,-exported_symbol,_PyInit_{stem}"]
             if sys.platform == "darwin"
-            else ["-shared"]
+            else ["-shared", "-Wl,-Bsymbolic-functions"]
         )
         includes = [
             f"-I{sysconfig.get_paths()['include']}",
@@ -829,15 +915,23 @@ class CCache:
             *(f"-I{directory}" for directory in include_dirs),
         ]
         output = ["-o", str(build / f"{stem}{suffix}")]
-        if _is_cxx(source):
-            # the kernel as C++, the wrapper as C, linked by the C++ compiler
+        # after the objects (the linker drops libraries named before their use), with the
+        # directories also searched when the extension is loaded
+        search = [f"{o}{d}" for d in library_dirs for o in ("-L", "-Wl,-rpath,")]
+        link_libraries = [*search, *(f"-l{library}" for library in libraries)]
+        linker = [*self.compiler(), *self.flags()]
+        if _is_cxx(source) or _is_fortran(source):
+            # the wrapper as C, linked by the kernel's compiler, which adds its runtime
+            linker = (
+                [*self.fortran_compiler(), *self.fortran_flags()]
+                if _is_fortran(source)
+                else [*self.cxx_compiler(), CXX_STANDARD, *self.flags()]
+            )
             kernel_object = build / f"{stem}_kernel.o"
             wrapper_object = build / f"{stem}_wrapper.o"
             commands = [
                 [
-                    *self.cxx_compiler(),
-                    CXX_STANDARD,
-                    *self.flags(),
+                    *linker,
                     "-fPIC",
                     *includes,
                     "-c",
@@ -856,37 +950,57 @@ class CCache:
                     str(wrapper_object),
                 ],
                 [
-                    *self.cxx_compiler(),
-                    *self.flags(),
+                    *linker,
                     *link,
                     str(kernel_object),
                     str(wrapper_object),
+                    *link_libraries,
                     *output,
                 ],
             ]
         else:
             commands = [
                 [
-                    *self.compiler(),
-                    *self.flags(),
+                    *linker,
                     "-fPIC",
                     *link,
                     *includes,
                     str(source),
                     str(wrapper_path),
+                    *link_libraries,
                     *output,
                 ]
             ]
         for command in commands:
             try:
                 result = subprocess.run(
-                    command, capture_output=True, text=True, check=False
+                    command,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    # every Fortran compiler writes .mod files to the current directory
+                    cwd=build if _is_fortran(source) else None,
                 )
             except OSError as error:
                 raise RuntimeError(f"no compiler {command[0]!r}") from error
             if result.returncode != 0:
+                missing = [
+                    library
+                    for library in libraries
+                    if not _links(
+                        [*linker, "-shared", *search, f"-l{library}"], staging
+                    )
+                ]
+                reason = (
+                    f" the kernel folder {source.parent} declares libraries the linker "
+                    f"does not find: {', '.join(missing)} (library_dirs: "
+                    f"{', '.join(map(str, library_dirs)) or 'none'})"
+                    if missing
+                    else ""
+                )
                 raise RuntimeError(
-                    f"building the {_language(source)} kernel {source.name} failed:\n"
+                    f"building the {_language(source)} kernel {source.name} failed:"
+                    f"{reason}\n"
                     f"{' '.join(command)}\n{result.stdout}{result.stderr}"
                 )
         return build
@@ -897,21 +1011,31 @@ class CCache:
         name: str,
         reference: Callable[..., Any],
         include_dirs: Sequence[str | Path] = (),
+        libraries: Sequence[str] = (),
+        library_dirs: Sequence[str | Path] = (),
     ) -> Callable[..., Any]:
         """Return the compiled kernel ``name`` of ``source``, building it on first use.
 
         Parameters
         ----------
         source : str or Path
-            The C source (``<name>_c.c``) or the C++ source (``<name>_cpp.cpp``,
+            The C source (``<name>_c.c``), the C++ source (``<name>_cpp.cpp``,
             any suffix of :data:`CXX_SUFFIXES`), which defines ``name`` as
-            ``extern "C"``.
+            ``extern "C"``, or the Fortran source (``<name>_f.f90``), which
+            defines it as ``bind(C)``.
         name : str
             The kernel function in it.
         reference : callable
             The Pyccel version, whose annotations give the arguments.
         include_dirs : sequence of str or Path, optional
-            Directories for ``#include "..."`` besides the source's own.
+            Directories for ``#include "..."`` (Fortran: ``include`` and
+            ``.mod`` files) besides the source's own.
+        libraries : sequence of str, optional
+            External libraries to link with, by linker name (``"openblas"`` for
+            ``-lopenblas``).
+        library_dirs : sequence of str or Path, optional
+            Directories they are searched in before the system's, when linking
+            and when the kernel is loaded.
 
         Returns
         -------
@@ -923,35 +1047,60 @@ class CCache:
         NotImplementedError
             If an annotation has no C form (see :func:`c_signature`).
         RuntimeError
-            With the compiler output if the build fails.
+            With the compiler output if the build fails, naming the libraries
+            that were not found; or if there is no compiler.
+        ImportError
+            If a stored build does not load, e.g. because a library it was
+            linked with is gone.
         PermissionError
             If neither the cache nor the fallback directory is writable.
         """
         source = Path(source).resolve()
-        include_dirs = [Path(directory) for directory in include_dirs]
+        include_dirs = [Path(directory).resolve() for directory in include_dirs]
+        library_dirs = [Path(directory).resolve() for directory in library_dirs]
         cxx = _is_cxx(source)
         signature = c_signature(reference, name, cxx=cxx)
-        stem = f"{name}_cpp" if cxx else f"{name}_c"
+        stem = f"{name}_{'f' if _is_fortran(source) else 'cpp' if cxx else 'c'}"
         wrapper = wrapper_source(name, stem, signature)
         instances = (
             instances_source(source, name, signature)
             if cxx and signature.generic
             else None
         )
-        key = self.build_key(source, wrapper + (instances or ""), include_dirs)
+        key = self.build_key(
+            source, wrapper + (instances or ""), include_dirs, libraries, library_dirs
+        )
         directory = f"{stem}-{key}"
         roots = [self.cache_root(), self.fallback_root()]
         for root in roots:
             if (root / directory).is_dir():
-                extension = _load_extension(root / directory, stem)
+                try:
+                    extension = _load_extension(root / directory, stem)
+                except ImportError as error:  # a library it links with is gone
+                    raise ImportError(
+                        f"the build {root / directory} of {source} does not load, "
+                        f"delete it to build again: {error}"
+                    ) from error
                 if extension is not None:
                     return getattr(extension, name)
         target = next((root / directory for root in roots if _writable(root)), None)
         if target is None:
             raise PermissionError(f"No writable kernel cache among {roots}")
-        staging = Path(tempfile.mkdtemp(prefix=f".{stem}-", dir=target.parent))
+        # absolute: a Fortran build runs inside it, so a relative cache path must not move
+        staging = Path(
+            tempfile.mkdtemp(prefix=f".{stem}-", dir=target.parent)
+        ).absolute()
         try:
-            build = self._build(source, wrapper, stem, include_dirs, staging, instances)
+            build = self._build(
+                source,
+                wrapper,
+                stem,
+                include_dirs,
+                staging,
+                instances,
+                libraries,
+                library_dirs,
+            )
             _check_importable(build, stem)
             try:
                 os.rename(build, target)
