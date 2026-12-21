@@ -2,6 +2,7 @@
 `require_cuda_aware_mpi`. They need neither MPI nor a GPU: the communicator is
 a fake and the probe buffers are host arrays. The last test needs both."""
 
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -138,11 +139,92 @@ def restore_cuda_aware():
     mpi_module.set_mpi_cuda_aware(recorded)
 
 
-@pytest.mark.parametrize("answer", [True, False, None])
-def test_open_mpi_queries_mpix_query_cuda_support(monkeypatch, answer):
-    monkeypatch.setattr(mpi_module, "_mpi_vendor", lambda: "Open MPI")
-    monkeypatch.setattr(mpi_module, "_query_open_mpi_cuda_support", lambda: answer)
-    assert xp.mpi.mpi_library_cuda_aware() is answer
+def fake_vendor(monkeypatch, name, initialized=True):
+    """Install a fake mpi4py.MPI module that reports `name` as the vendor."""
+    mpi = SimpleNamespace(
+        Is_initialized=lambda: initialized,
+        get_vendor=lambda: (name, (1, 0, 0)),
+    )
+    monkeypatch.setitem(sys.modules, "mpi4py.MPI", mpi)
+
+
+class FakeQuery:
+    """MPIX_Query_cuda_support as ctypes returns it: settable restype/argtypes."""
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.restype = None
+        self.argtypes = None
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        return self.answer
+
+
+class FakeLibrary:
+    def __init__(self, answer):
+        self.query = FakeQuery(answer)
+
+    def __getattr__(self, name):
+        if name == "MPIX_Query_cuda_support":
+            return self.query
+        raise AttributeError(name)
+
+
+class EmptyLibrary:
+    pass
+
+
+def fake_cdll(monkeypatch, libraries, calls=None):
+    import ctypes
+
+    def load(path):
+        if calls is not None:
+            calls.append(path)
+        entry = libraries[path]
+        if isinstance(entry, Exception):
+            raise entry
+        return entry
+
+    monkeypatch.setattr(ctypes, "CDLL", load)
+
+
+@pytest.mark.parametrize(("answer", "expected"), [(1, True), (0, False)])
+def test_open_mpi_calls_mpix_query_cuda_support(monkeypatch, answer, expected):
+    fake_vendor(monkeypatch, "Open MPI")
+    monkeypatch.setattr(
+        mpi_module, "_open_mpi_library_paths", lambda: ["/fake/libmpi.so"]
+    )
+    library = FakeLibrary(answer)
+    fake_cdll(monkeypatch, {"/fake/libmpi.so": library})
+    assert mpi_module.mpi_library_cuda_aware() is expected
+    assert library.query.calls == 1
+    assert library.query.restype.__name__ == "c_int"
+    assert library.query.argtypes == []
+
+
+def test_open_mpi_query_falls_back_when_a_symbol_or_library_is_missing(monkeypatch):
+    fake_vendor(monkeypatch, "Open MPI")
+    monkeypatch.setattr(
+        mpi_module, "_open_mpi_library_paths", lambda: ["/missing", "/empty"]
+    )
+    calls = []
+    fake_cdll(
+        monkeypatch,
+        {"/missing": OSError("no library"), "/empty": EmptyLibrary()},
+        calls,
+    )
+    assert mpi_module.mpi_library_cuda_aware() is None
+    assert calls == ["/missing", "/empty"]
+
+
+def test_open_mpi_library_paths_uses_find_library(monkeypatch):
+    import ctypes.util
+
+    monkeypatch.setattr(ctypes.util, "find_library", lambda name: "/fake/libmpi.so.40")
+    paths = mpi_module._open_mpi_library_paths()
+    assert "/fake/libmpi.so.40" in paths
 
 
 @pytest.mark.parametrize("vendor", ["MPICH", "Cray MPICH"])
@@ -151,7 +233,7 @@ def test_open_mpi_queries_mpix_query_cuda_support(monkeypatch, answer):
     [("1", True), (" true ", True), ("0", False), ("", False), (None, False)],
 )
 def test_mpich_uses_mpich_gpu_support_enabled(monkeypatch, vendor, value, expected):
-    monkeypatch.setattr(mpi_module, "_mpi_vendor", lambda: vendor)
+    fake_vendor(monkeypatch, vendor)
     if value is None:
         monkeypatch.delenv("MPICH_GPU_SUPPORT_ENABLED", raising=False)
     else:
@@ -160,7 +242,7 @@ def test_mpich_uses_mpich_gpu_support_enabled(monkeypatch, vendor, value, expect
 
 
 def test_unknown_mpi_stages_through_the_host(monkeypatch, restore_cuda_aware):
-    monkeypatch.setattr(mpi_module, "_mpi_vendor", lambda: "mystery mpi")
+    fake_vendor(monkeypatch, "mystery mpi")
     mpi_module.set_mpi_cuda_aware(None)
     assert xp.mpi.mpi_library_cuda_aware() is None
     assert xp.mpi.detect_mpi_cuda_aware() is False
@@ -168,17 +250,23 @@ def test_unknown_mpi_stages_through_the_host(monkeypatch, restore_cuda_aware):
 
 
 def test_detection_records_the_library_answer(monkeypatch, restore_cuda_aware):
+    fake_vendor(monkeypatch, "Open MPI")
+    monkeypatch.setattr(
+        mpi_module, "_open_mpi_library_paths", lambda: ["/fake/libmpi.so"]
+    )
+    library = FakeLibrary(1)
+    fake_cdll(monkeypatch, {"/fake/libmpi.so": library})
     mpi_module.set_mpi_cuda_aware(None)
-    monkeypatch.setattr(mpi_module, "_mpi_vendor", lambda: "Open MPI")
-    monkeypatch.setattr(mpi_module, "_query_open_mpi_cuda_support", lambda: True)
     assert xp.mpi.detect_mpi_cuda_aware() is True
     assert xp.mpi.get_mpi_cuda_aware() is True
 
-    monkeypatch.setattr(mpi_module, "_mpi_vendor", lambda: "Open MPI")
-    monkeypatch.setattr(mpi_module, "_query_open_mpi_cuda_support", lambda: None)
+    library.query.answer = 0
     assert xp.mpi.detect_mpi_cuda_aware() is False
     assert xp.mpi.get_mpi_cuda_aware() is False
 
 
-def test_without_initialized_mpi_the_answer_is_unknown():
+def test_without_initialized_mpi_the_answer_is_unknown(monkeypatch):
+    monkeypatch.delitem(sys.modules, "mpi4py.MPI", raising=False)
+    assert mpi_module._mpi_vendor() is None
+    fake_vendor(monkeypatch, "Open MPI", initialized=False)
     assert mpi_module._mpi_vendor() is None
