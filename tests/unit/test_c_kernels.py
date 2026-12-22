@@ -372,6 +372,9 @@ def test_the_kernel_source_is_documented_in_the_module():
 @pytest.mark.skipif(sys.platform != "darwin", reason="reads the chip of a Mac")
 def test_the_cpu_identity_of_a_mac_names_the_chip():
     chip = subprocess.run(
-        ["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True
+        ["sysctl", "-n", "machdep.cpu.brand_string"],
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.strip()
     assert chip and chip in c_kernels._cpu_identity()
