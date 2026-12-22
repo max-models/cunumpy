@@ -447,6 +447,12 @@ def test_a_missing_library_is_named_with_the_folder(make, implementation):
     assert "does not find: cunumpy-no-such-lib (" in first_line
 
 
+@pytest.mark.parametrize("option", ["libraries", "library_dirs", "include_dirs"])
+def test_a_string_instead_of_a_list_is_refused(make, option):
+    with pytest.raises(TypeError, match=f"{option} of .* takes a list, got 'blas'"):
+        make(options=f"{option}='blas'")
+
+
 @needs_fortran
 def test_a_stored_build_whose_library_is_gone_names_the_folder(make, monkeypatch):
     kernel, folder = make()
@@ -507,9 +513,12 @@ def test_the_documented_fortran_kernel(my_sim):
 
 @needs_blas
 @pytest.mark.parametrize("implementation", ["c", "fortran"])
-def test_the_documented_blas_kernels_give_the_result_of_numpy(my_sim, implementation):
+@pytest.mark.parametrize("shape", [(5, 3), (5, 0), (0, 3), (0, 0)])
+def test_the_documented_blas_kernels_give_the_result_of_numpy(
+    my_sim, implementation, shape
+):
     kernel = my_sim("matvec")
     rng = np.random.default_rng(1)
-    a, x, y = rng.random((5, 3)), rng.random(3), np.full(5, np.nan)
+    a, x, y = rng.random(shape), rng.random(shape[1]), np.full(shape[0], np.nan)
     kernel.host_kernel.kernel.get(implementation)(a, x, y)
     np.testing.assert_allclose(y, a @ x, rtol=1e-14)

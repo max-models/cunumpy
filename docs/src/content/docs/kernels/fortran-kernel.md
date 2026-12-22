@@ -117,6 +117,8 @@ subroutine matvec(a, a_shape, x, x_shape, y, y_shape) bind(C)
 
   rows = int(a_shape(2))
   columns = int(a_shape(1))
+  y = 0
+  if (size(a) == 0) return  ! BLAS ends the process for a leading dimension of 0
   call dgemv("T", rows, columns, 1.0_c_double, a, rows, x, 1, 0.0_c_double, y, 1)
 end subroutine matvec
 ```

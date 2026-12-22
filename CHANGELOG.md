@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `"fortran"` comes after `"cpp"` and `"c"` and before `"pyccel"`.
 - `Kernel.from_folder` takes `libraries` and `library_dirs`: the external libraries (BLAS, LAPACK)
   a folder's C, C++ and Fortran kernels are linked with. They and the include directories are part
-  of the build key.
+  of the build key; a string instead of a list raises.
 - A kernel module names its own extra C compiler flags with a source line `# cunumpy: flags
   <flags>` (e.g. `-ffast-math` for a vectorised `exp` in that kernel alone); they come
   before those of `<PREFIX>_FLAGS` and are part of the build key.

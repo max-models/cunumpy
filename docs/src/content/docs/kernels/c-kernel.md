@@ -155,14 +155,18 @@ void dgemv_(const char *trans, const int *m, const int *n, const double *alpha,
 
 void matvec(double *a, const int64_t *a_shape, double *x, const int64_t *x_shape,
             double *y, const int64_t *y_shape) {
-    (void)x_shape; (void)y_shape;
+    (void)x_shape;
     // BLAS reads the C-ordered matrix as its transpose
     const int rows = (int)a_shape[1], columns = (int)a_shape[0], one = 1;
     const double alpha = 1.0, beta = 0.0;
+    for (int64_t i = 0; i < y_shape[0]; i++) y[i] = 0.0;
+    if (rows == 0 || columns == 0) return; // BLAS ends the process for lda = 0
     dgemv_("T", &rows, &columns, &alpha, a, &rows, x, &one, &beta, y, &one);
 }
 ```
 
+- A library may end the process on arguments it refuses instead of raising, so
+  the kernel handles empty arrays before the call.
 - `libraries` are linker names (`"openblas"` for `-lopenblas`), in link order.
 - `library_dirs` are the directories of libraries outside the system's; they are
   searched when linking and when the kernel is loaded.

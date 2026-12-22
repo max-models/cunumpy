@@ -509,6 +509,13 @@ class Kernel:
                 f"outputs must be a sequence of names/indices or 'annotations', "
                 f"got {outputs!r}",
             )
+        for option, value in (
+            ("libraries", libraries),
+            ("library_dirs", library_dirs),
+            ("include_dirs", include_dirs),
+        ):
+            if isinstance(value, (str, Path)):
+                raise TypeError(f"{option} of {package} takes a list, got {value!r}")
         host_module = f"{package}.{name}{host_suffix}"
 
         def python() -> Callable[..., Any]:
