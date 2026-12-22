@@ -132,11 +132,54 @@ of the arrays' dtype (`np.float32(0.1)`, not `0.1`), while the C wrapper
 converts any number. Annotate scalars `float` (computed in double) unless the
 arithmetic must be in the element type.
 
+## External libraries
+
+A kernel folder declares the libraries its C, C++ and
+[Fortran](/cunumpy/kernels/fortran-kernel/) kernels call in its `__init__.py`:
+
+```python
+# my_sim/kernels/matvec/__init__.py
+from my_sim.kernels import KERNEL_PACKAGE
+
+kernel = KERNEL_PACKAGE.from_folder(__name__, libraries=["blas"])
+```
+
+```c
+// my_sim/kernels/matvec/matvec_c.c, next to matvec_pyccel.py:
+//   def matvec(a: "float[:,:]", x: "float[:]", y: "float[:]") -> None
+#include <stdint.h>
+
+void dgemv_(const char *trans, const int *m, const int *n, const double *alpha,
+            const double *a, const int *lda, const double *x, const int *incx,
+            const double *beta, double *y, const int *incy);
+
+void matvec(double *a, const int64_t *a_shape, double *x, const int64_t *x_shape,
+            double *y, const int64_t *y_shape) {
+    (void)x_shape; (void)y_shape;
+    // BLAS reads the C-ordered matrix as its transpose
+    const int rows = (int)a_shape[1], columns = (int)a_shape[0], one = 1;
+    const double alpha = 1.0, beta = 0.0;
+    dgemv_("T", &rows, &columns, &alpha, a, &rows, x, &one, &beta, y, &one);
+}
+```
+
+- `libraries` are linker names (`"openblas"` for `-lopenblas`), in link order.
+- `library_dirs` are the directories of libraries outside the system's; they are
+  searched when linking and when the kernel is loaded.
+- `include_dirs` are the directories of headers. Given ones replace the default,
+  the source root of the package; add it back with
+  `xp.kernels.source_roots("my_sim")`.
+- A relative path is relative to the kernel folder. The file is Python, so a
+  path that differs between machines can be computed or read from the
+  environment.
+- All three are part of the build key. A library the linker does not find is
+  named in the build error, with the kernel folder.
+
 ## Building and dispatch
 
 `KernelPackage` passes its `c_cache` (a `CCache`) to `Kernel.from_folder` as
 `compile_c`, so a folder with `<name>_c.c` gets the implementation `"c"`, which a
-call prefers to `"pyccel"` (and `<name>_cpp.cpp` gets `"cpp"`, preferred to both). On first use the source is compiled, with a
+call prefers to `"fortran"` and `"pyccel"` (and `<name>_cpp.cpp` gets `"cpp"`, preferred to all). On first use the source is compiled, with a
 generated CPython wrapper, into one extension module and kept in the package's
 kernel cache under `c/`; a call then costs about as much as a Pyccel one
 (0.3 µs). If the build fails, or there is no compiler, `"c"` is unavailable
@@ -145,8 +188,8 @@ Pyccel version. `set_host_kernel_implementation("pyccel")` chooses it
 explicitly.
 
 - `#include "..."` finds headers next to the source and in the folder's
-  `include_dirs` (the source roots, as for the CUDA versions); the headers are
-  part of the build key.
+  `include_dirs` (by default the source root, as for the CUDA versions); the
+  headers are part of the build key.
 - Flags: `-O3 -march=native` and OpenMP by default; `<PREFIX>_C_FLAGS`
   replaces the first two, `<PREFIX>_OPENMP=0` drops OpenMP, `CC` names the
   compiler. With `-march=native` the build key includes the CPU, so a cache

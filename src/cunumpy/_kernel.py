@@ -499,12 +499,12 @@ class PyccelKernel:
         )
 
 
-HOST_IMPLEMENTATIONS = ("cpp", "c", "pyccel", "numba", "numpy", "python")
+HOST_IMPLEMENTATIONS = ("cpp", "c", "fortran", "pyccel", "numba", "numpy", "python")
 """The names of the host implementations a kernel can have, see
 :class:`~cunumpy.kernels.HostImplementations`.
 """
 
-COMPILED_HOST_IMPLEMENTATIONS = ("cpp", "c", "pyccel")
+COMPILED_HOST_IMPLEMENTATIONS = ("cpp", "c", "fortran", "pyccel")
 """The host implementations that are built ahead of a call (by
 :meth:`HostImplementations.compile <cunumpy.kernels.HostImplementations.compile>`):
 numba compiles at each call signature and is left out.
@@ -790,9 +790,9 @@ class HostImplementations:
     failed load is remembered in `errors`. A call runs the implementation set
     for its package (``package``) or for every kernel
     (:func:`~cunumpy.kernels.set_host_kernel_implementation`), or else the
-    first available of ``"cpp"``, ``"c"``, ``"pyccel"``, ``"numba"`` and ``"numpy"``,
-    and as a last resort ``"python"`` with a :class:`RuntimeWarning` (once). The C++
-    and C versions take C-contiguous arrays only: a call with a strided NumPy array
+    first available of ``"cpp"``, ``"c"``, ``"fortran"``, ``"pyccel"``, ``"numba"`` and
+    ``"numpy"``, and as a last resort ``"python"`` with a :class:`RuntimeWarning` (once).
+    The C++, C and Fortran versions take C-contiguous arrays only: a call with a strided NumPy array
     runs the next available implementation instead. Built by
     :meth:`Kernel.from_folder <cunumpy.kernels.Kernel.from_folder>`.
 
@@ -860,7 +860,7 @@ class HostImplementations:
 
     @property
     def compiled_names(self) -> tuple[str, ...]:  # numpydoc ignore=RT01
-        """The implementations built by a compiler: ``"cpp"``, ``"c"``, ``"pyccel"``.
+        """The implementations built by a compiler: ``"cpp"``, ``"c"``, ``"fortran"``, ``"pyccel"``.
 
         Those the kernel has; a ``"pyccel"`` entry that only runs the Python
         function (a kernel folder built without `compile_host`) is left out.
@@ -875,7 +875,7 @@ class HostImplementations:
     def compile(self) -> dict[str, BaseException | None]:
         """Build every compiled implementation now, not only the selected one.
 
-        A kernel with a C version runs its Pyccel version for strided arrays, so
+        A kernel with a C or Fortran version runs its Pyccel version for strided arrays, so
         both are built; a failure is recorded in `errors` and returned, not raised.
 
         Returns
@@ -1037,7 +1037,7 @@ class HostImplementations:
         return resolve_host(self.get(self.selected()))
 
     def _after_c(self) -> str:
-        """Return the implementation a call runs when the C++ or C version cannot take it."""
+        """Return the implementation a call runs when the C++, C or Fortran version cannot take it."""
         for name in ("pyccel", "numba", "numpy"):
             if name in self.names and self.available(name):
                 return name
@@ -1045,7 +1045,7 @@ class HostImplementations:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         name = self.selected()
-        if name in ("cpp", "c") and not _c_contiguous(args, kwargs):
+        if name in ("cpp", "c", "fortran") and not _c_contiguous(args, kwargs):
             # the generated wrapper takes C-contiguous arrays only: a strided view (a column
             # slice of the marker storage) goes to the next implementation instead
             name = self._after_c()

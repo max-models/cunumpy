@@ -66,4 +66,6 @@ jobs:
           uv run pytest -q tests/unit/test_interop.py tests/unit/test_interop_frameworks.py tests/unit/test_interop_trees.py
 
       - name: Run tests
+        env:
+          CUNUMPY_REQUIRE_FORTRAN: "1"
         run: uv run pytest . -rs

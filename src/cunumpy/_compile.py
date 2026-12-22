@@ -7,7 +7,7 @@ under the entry point group ``cunumpy.kernels`` in its ``pyproject.toml``::
     [project.entry-points."cunumpy.kernels"]
     my-sim = "my_sim.kernels"
 
-``cunumpy compile`` then builds the C++, C and Pyccel versions of every kernel of
+``cunumpy compile`` then builds the C++, C, Fortran and Pyccel versions of every kernel of
 every registered package (or of the packages named), so that no run or test
 compiles them at its first call; ``--cuda`` also compiles the CUDA kernels.
 """

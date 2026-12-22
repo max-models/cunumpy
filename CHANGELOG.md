@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Fortran host kernels: a kernel folder may hold `<name>_f.f90`, a `bind(C)` subroutine with the
+  arguments of the C version (arrays with reversed axes). `CCache` compiles it with `FC` (default
+  `gfortran`) and `<PREFIX>_FORTRAN_FLAGS`, with OpenMP also on macOS; the implementation
+  `"fortran"` comes after `"cpp"` and `"c"` and before `"pyccel"`.
+- `Kernel.from_folder` takes `libraries` and `library_dirs`: the external libraries (BLAS, LAPACK)
+  a folder's C, C++ and Fortran kernels are linked with. They and the include directories are part
+  of the build key.
 - A kernel module names its own extra C compiler flags with a source line `# cunumpy: flags
   <flags>` (e.g. `-ffast-math` for a vectorised `exp` in that kernel alone); they come
   before those of `<PREFIX>_FLAGS` and are part of the build key.
@@ -87,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuilds the kernel. `PyccelCache.dependencies(module)` lists them in build order.
 
 ### Changed
+- Relative `include_dirs` of `Kernel.from_folder` are relative to the kernel folder, not to the
+  current directory.
 - `import cunumpy` puts every BLAS on one thread, unless the user sets that library's thread count
   (`OPENBLAS_NUM_THREADS`, `GOTO_NUM_THREADS`, `MKL_NUM_THREADS`, `BLIS_NUM_THREADS`). Before it
   loads NumPy it sets those variables to 1 and names them in `CUNUMPY_SET_BLAS_THREADS`; a BLAS
@@ -112,6 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A C or C++ kernel named like a function of the C library (`gamma`) runs on Linux, not that
+  function in its place.
 - `outputs_from_annotations` counted parameters annotated `float32`, `float64`, `int32` or
   `int64` (scalars) as outputs.
 - The signature of a function template with a defaulted parameter (`typename Compute =

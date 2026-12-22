@@ -128,7 +128,10 @@ def test_parameters_from_the_pyccel_annotations():
         ("h", "bool", 0),
     ]
     source = c_kernels.wrapper_source("kernel", "kernel_c", parameters)
-    assert "void kernel(double *a, const int64_t *a_shape, int64_t *b," in source
+    assert (
+        "void cunumpy_kernel_kernel(double *a, const int64_t *a_shape, int64_t *b,"
+        in source
+    )
     assert "PyInit_kernel_c" in source
 
 
@@ -253,6 +256,25 @@ def test_the_flags_and_openmp_are_part_of_the_key(tmp_path, monkeypatch):
     assert "-fopenmp" not in cache.flags()
     keys.add(cache.build_key(source, "wrapper", ()))
     assert len(keys) == (3 if openmp else 2)
+
+
+@needs_compiler
+@pytest.mark.parametrize("name", ["gamma", "tgamma"])  # tgamma: also in macOS's math.h
+def test_a_kernel_named_like_a_libm_function_is_the_one_called(
+    tmp_path, monkeypatch, name
+):
+    def kernel(x: "float[:]", y: float) -> None: ...
+
+    monkeypatch.setenv("CPKG_TEST_KERNEL_CACHE", str(tmp_path / "cache"))
+    source = tmp_path / f"{name}_c.c"
+    source.write_text(
+        "#include <stdint.h>\n"
+        f"void {name}(double *x, const int64_t *x_shape, double y)\n"
+        "{ x[x_shape[0] - 1] = y; }\n"
+    )
+    x = np.zeros(2)
+    xp.kernels.CCache("cpkg-test").compile(source, name, kernel)(x, 3.0)
+    assert x.tolist() == [0.0, 3.0]
 
 
 @needs_compiler
