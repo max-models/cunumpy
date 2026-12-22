@@ -130,14 +130,14 @@ def test_creation_functions_are_numpys_own(name):
 def test_creation_functions_cost_as_numpys(name):
     # the best of many short repeats, taken in turn, so a busy machine hits both alike
     args = CREATION_CALLS[name]
-    best = {np: np.inf, xp: np.inf}
+
+    def cost(create):
+        return timeit.timeit(lambda: create(*args), number=500)
+
     with xp.use_backend("numpy"):
-        for _ in range(50):
-            for module in best:
-                create = getattr(module, name)
-                time = timeit.timeit(lambda f=create: f(*args), number=500)
-                best[module] = min(best[module], time)
-    assert best[xp] < 2 * best[np]
+        times = [(cost(getattr(np, name)), cost(getattr(xp, name))) for _ in range(50)]
+    numpys, ours = map(min, zip(*times, strict=True))
+    assert ours < 2 * numpys
 
 
 def test_backend_names_never_hide_cunumpy_names():
