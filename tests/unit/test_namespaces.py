@@ -4,6 +4,7 @@ import importlib
 import os
 import subprocess
 import sys
+import timeit
 import warnings
 
 import numpy as np
@@ -78,10 +79,65 @@ def test_kernel_testing_keeps_numpy_testing():
 
 def test_backend_names_are_plain_attributes():
     # copied into the namespace: no module __getattr__ call per access
-    assert vars(xp)["zeros"] is xp.xp.xp.zeros
+    assert vars(xp)["asarray"] is xp.xp.xp.asarray
     assert "zeros" in dir(xp)
     with xp.use_backend("numpy"):
         assert vars(xp)["testing"] is np.testing
+
+
+CREATION_CALLS = {
+    "arange": (4,),
+    "empty": (4,),
+    "empty_like": (np.ones(4),),
+    "eye": (4,),
+    "full": (4, 2.0),
+    "full_like": (np.ones(4), 2.0),
+    "linspace": (0.0, 1.0, 4),
+    "ones": (4,),
+    "ones_like": (np.ones(4),),
+    "zeros": (4,),
+    "zeros_like": (np.ones(4),),
+}
+numpy_2 = pytest.mark.skipif(
+    int(np.__version__.split(".")[0]) < 2, reason="NumPy 1 has no device="
+)
+
+
+@pytest.mark.parametrize("name", CREATION_CALLS)
+def test_creation_functions_take_a_device(name):
+    args = CREATION_CALLS[name]
+    with xp.use_backend("numpy"):
+        create = getattr(xp, name)
+        for device in ("cpu", None):
+            result = create(*args, dtype=np.float32, device=device)
+            assert (type(result), result.dtype) == (np.ndarray, np.float32)
+            if not name.startswith("empty"):
+                expected = getattr(np, name)(*args, dtype=np.float32)
+                np.testing.assert_array_equal(result, expected)
+        with pytest.raises(ValueError, match="(?i)device"):
+            create(*args, device="cuda")
+
+
+@numpy_2
+@pytest.mark.parametrize("name", CREATION_CALLS)
+def test_creation_functions_are_numpys_own(name):
+    with xp.use_backend("numpy"):
+        assert vars(xp)[name] is getattr(np, name)
+
+
+@numpy_2
+@pytest.mark.parametrize("name", ["arange", "empty", "full", "ones", "zeros"])
+def test_creation_functions_cost_as_numpys(name):
+    # the best of many short repeats, taken in turn, so a busy machine hits both alike
+    args = CREATION_CALLS[name]
+    best = {np: np.inf, xp: np.inf}
+    with xp.use_backend("numpy"):
+        for _ in range(50):
+            for module in best:
+                create = getattr(module, name)
+                time = timeit.timeit(lambda f=create: f(*args), number=500)
+                best[module] = min(best[module], time)
+    assert best[xp] < 2 * best[np]
 
 
 def test_backend_names_never_hide_cunumpy_names():

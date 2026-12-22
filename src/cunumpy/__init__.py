@@ -20,6 +20,7 @@ from cunumpy import _blas_env, _openmp_env  # noqa: F401
 import re as _re
 from importlib.metadata import PackageNotFoundError, version
 
+import numpy as _numpy
 import scope_profiler as _sp
 
 from cunumpy import (
@@ -171,6 +172,22 @@ def __getattr__(name: str):
 # public names of the active backend module are copied into this namespace, and
 # replaced whenever the backend changes. cunumpy's own names are never overwritten.
 _OWN_NAMES = frozenset(globals())
+# The creation functions of array-api-compat's NumPy module only add `device=`, at about
+# 200 ns per call. NumPy 2 takes `device=` itself ("cpu" or None, else ValueError), so
+# the namespace gets NumPy's own functions there.
+_CREATION_NAMES = (
+    "arange",
+    "empty",
+    "empty_like",
+    "eye",
+    "full",
+    "full_like",
+    "linspace",
+    "ones",
+    "ones_like",
+    "zeros",
+    "zeros_like",
+)
 _backend_names: dict[int, dict[str, object]] = {}  # id(module) -> names to copy
 _switches: dict[tuple[int, int], tuple[tuple[str, ...], dict[str, object]]] = {}
 _synced_module: list[int] = [0]  # id of the module whose names are in the namespace
@@ -186,6 +203,10 @@ def _names_of(module) -> dict[str, object]:
             and name not in _OWN_NAMES
             and hasattr(module, name)
         }
+        if module.__name__ == "array_api_compat.numpy" and _version_key(
+            _numpy.__version__
+        ) >= (2,):
+            names.update({name: getattr(_numpy, name) for name in _CREATION_NAMES})
         _backend_names[id(module)] = names
     return names
 

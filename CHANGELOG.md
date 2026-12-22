@@ -94,6 +94,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuilds the kernel. `PyccelCache.dependencies(module)` lists them in build order.
 
 ### Changed
+- On the NumPy backend `xp.zeros`, `empty`, `ones`, `full`, `arange`, `eye`, `linspace` and the
+  `*_like` functions are NumPy's own with NumPy 2, which takes `device=` itself: `xp.zeros(4)`
+  costs 95 ns instead of 260. NumPy's versions also accept a positional `dtype`, which CuPy's
+  wrappers refuse: keep writing `dtype=`. `xp.xp.xp` and `get_array_module` still give the
+  `array-api-compat` module.
 - Relative `include_dirs` of `Kernel.from_folder` are relative to the kernel folder, not to the
   current directory.
 - `import cunumpy` puts every BLAS on one thread, unless the user sets that library's thread count
