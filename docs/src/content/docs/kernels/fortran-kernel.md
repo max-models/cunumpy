@@ -45,7 +45,7 @@ def scale_rows(x: "float[:,:]", w: "float[:]") -> None:
             x[i, j] *= w[i]
 ```
 
-```fortran
+```f90
 ! my_sim/kernels/scale_rows/scale_rows_f.f90
 subroutine scale_rows(x, x_shape, w, w_shape) bind(C)
   use, intrinsic :: iso_c_binding
@@ -104,7 +104,7 @@ def matvec(a: "float[:,:]", x: "float[:]", y: "float[:]") -> None:
 The matrix arrives with its axes reversed, so to Fortran it is the transpose
 of Python's, and `y = a x` is a `dgemv` with `"T"`:
 
-```fortran
+```f90
 ! my_sim/kernels/matvec/matvec_f.f90
 subroutine matvec(a, a_shape, x, x_shape, y, y_shape) bind(C)
   use, intrinsic :: iso_c_binding
