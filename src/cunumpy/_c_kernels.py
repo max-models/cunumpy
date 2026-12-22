@@ -440,7 +440,7 @@ static PyObject *cunumpy_call_{index}(PyObject *const *args)
 {{
     PyObject *result = NULL;
 {"".join(declarations)}{"".join(conversions)}    Py_BEGIN_ALLOW_THREADS
-    {instance.function}({", ".join(call)});
+    cunumpy_kernel_{instance.function}({", ".join(call)});
     Py_END_ALLOW_THREADS
     result = Py_None;
     Py_INCREF(result);
@@ -516,7 +516,9 @@ def wrapper_source(
         signature = CSignature((), (), (CInstance(name, (), tuple(signature)),))
     count = len(signature.instances[0].parameters)
     prototypes = "".join(
-        f"{_prototype(i.function, i.parameters)};\n" for i in signature.instances
+        f"{_prototype(f'cunumpy_kernel_{i.function}', i.parameters)}"
+        f' CUNUMPY_SYMBOL("{i.function}");\n'
+        for i in signature.instances
     )
     calls = "\n".join(
         _instance_call(k, instance) for k, instance in enumerate(signature.instances)
@@ -527,6 +529,12 @@ def wrapper_source(
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+
+/* The kernels are declared under a prefixed name bound to their symbol: a kernel may be
+   named like a function these headers declare (gamma). */
+#define CUNUMPY_STRING(x) #x
+#define CUNUMPY_PREFIX(x) CUNUMPY_STRING(x)
+#define CUNUMPY_SYMBOL(name) __asm__(CUNUMPY_PREFIX(__USER_LABEL_PREFIX__) name)
 
 {prototypes}
 static char cunumpy_format(const Py_buffer *buffer)

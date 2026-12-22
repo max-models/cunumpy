@@ -98,7 +98,10 @@ def test_float32_parameters():
         ("float", 4, 0),
     ]
     source = c_kernels.wrapper_source("kernel", "kernel_c", parameters)
-    assert "void kernel(float *x, const int64_t *x_shape, float a);" in source
+    assert (
+        "void cunumpy_kernel_kernel(float *x, const int64_t *x_shape, float a)"
+        in source
+    )
 
 
 def test_type_variables_give_one_instance_per_element_type():
