@@ -4,6 +4,7 @@ Builds need a C compiler (``cc``), the C++ ones also ``c++``; those tests are sk
 """
 
 import shutil
+import subprocess
 import sys
 import textwrap
 import time
@@ -366,3 +367,14 @@ def test_without_a_cpp_compiler_the_c_version_runs(tmp_path, monkeypatch):
 
 def test_the_kernel_source_is_documented_in_the_module():
     assert "double *x, const int64_t *x_shape" in textwrap.dedent(c_kernels.__doc__)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="reads the chip of a Mac")
+def test_the_cpu_identity_of_a_mac_names_the_chip():
+    chip = subprocess.run(
+        ["sysctl", "-n", "machdep.cpu.brand_string"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert chip and chip in c_kernels._cpu_identity()

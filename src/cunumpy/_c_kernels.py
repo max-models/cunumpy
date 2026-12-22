@@ -702,7 +702,15 @@ def _cpu_identity() -> str:
     try:
         text = Path("/proc/cpuinfo").read_text()
     except OSError:
-        return platform.machine() + platform.processor()
+        # macOS: the chip, since platform.processor() is "arm" on all of them
+        command = ["sysctl", "-n", "machdep.cpu.brand_string"]
+        chip = (
+            shutil.which(command[0])
+            and subprocess.run(
+                command, capture_output=True, text=True, check=False
+            ).stdout.strip()
+        )
+        return platform.machine() + (chip or platform.processor())
     model = re.search(r"^model name\s*:\s*(.*)$", text, re.MULTILINE)
     flags = re.search(r"^(?:flags|Features)\s*:\s*(.*)$", text, re.MULTILINE)
     return (model.group(1) if model else "") + (flags.group(1) if flags else "")
