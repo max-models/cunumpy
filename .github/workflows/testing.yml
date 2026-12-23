@@ -4,10 +4,8 @@ on:
   push:
     branches:
       - devel
+  # any base: a stacked pull request targets the branch below it
   pull_request:
-    branches:
-      - main
-      - devel
   workflow_call:
 
 # Runs that do not target main use the devel branches from [tool.uv.sources]; PRs to main and
