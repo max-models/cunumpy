@@ -396,7 +396,8 @@ Its arrays live in host memory but are not NumPy arrays: `numpy.asarray(a)`
 raises (as it does for real CuPy arrays, so a compiled host kernel rejects
 them), CuPy functions reject NumPy arrays and lists, mixing the two raises,
 reductions return 0-d arrays, and arrays have `data.ptr`, `device` and
-`__cuda_array_interface__`. CUDA C kernels cannot run: `RawKernel` raises
+`__cuda_array_interface__`. `xp.add.at` and the other `ufunc.at` exist for the
+ufuncs and element types CuPy supports (no complex sums). CUDA C kernels cannot run: `RawKernel` raises
 `NotImplementedError` and `requires_cupy` skips while the fake is active
 (`cunumpy.kernel_testing.fake_cupy_active()`). Kernels written in Python can:
 the fake CuPy emulates `cupyx.jit`, and numba's simulator runs numba-cuda

@@ -121,6 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The fake CuPy has `ufunc.at` (`xp.add.at`, ...) for the ufuncs and dtypes CuPy supports; it raised
+  an `AttributeError` for all of them.
 - A C or C++ kernel named like a function of the C library (`gamma`) runs on Linux, not that
   function in its place.
 - `outputs_from_annotations` counted parameters annotated `float32`, `float64`, `int32` or

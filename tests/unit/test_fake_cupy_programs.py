@@ -100,3 +100,32 @@ def test_a_crashing_child_reports_the_signal():
 def test_a_child_that_hangs_times_out():
     with pytest.raises(pytest.fail.Exception, match="timed out"):
         run("import time\nprint('started', flush=True)\ntime.sleep(60)", timeout=2)
+
+
+def test_ufunc_at_as_in_cupy():
+    run("""
+import numpy as np
+import pytest
+import cunumpy as xp
+
+xp.set_backend("cupy")
+for dtype in ("int64", "float32", "float64"):
+    a = xp.zeros(3, dtype=dtype)
+    xp.add.at(a, xp.asarray([0, 0, 2]), xp.asarray([1.0, 2.0, 4.0]))
+    assert a.dtype == dtype
+    assert a.get().tolist() == [3, 0, 4]
+xp.add.at(a, np.array([1, 1]), 5.0)  # host indices and scalars are copied
+assert a.get().tolist() == [3, 10, 4]
+flags = xp.zeros(2, dtype=np.uint32)
+xp.bitwise_or.at(flags, xp.asarray([1, 1]), xp.asarray([1, 4], dtype=np.uint32))
+assert flags.get().tolist() == [0, 5]
+# what CuPy refuses, although NumPy takes it
+for ufunc, dtype in ((xp.add, "complex128"), (xp.add, "int8"), (xp.subtract, "float64")):
+    with pytest.raises(TypeError, match="only supports"):
+        ufunc.at(xp.zeros(2, dtype=dtype), xp.asarray([0]), xp.ones(1))
+with pytest.raises(NotImplementedError, match="multiply"):
+    xp.multiply.at(a, xp.asarray([0]), 2.0)
+with pytest.raises(TypeError, match="Unsupported type"):
+    xp.add.at(np.zeros(2), xp.asarray([0]), 1.0)
+assert xp.add(a, a).get().tolist() == [6, 20, 8]
+""")
