@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Host `sort_by_key` sorts int64 keys with a compiled C++ stable radix argsort
+  (`cunumpy._kernels_src.radix_argsort`): two 16-bit passes pack the remaining high digit
+  and the index for spans up to 32 bits (one pass for 16-bit spans), the generic path
+  covers wider 64-bit spans, and the NumPy 16-bit LSD sort remains the fallback when no
+  C++ compiler is available.
 - `xp.rng.generator_state(rng)` and `xp.rng.set_generator_state(rng, state)` read and set the
   state of a NumPy or CuPy generator, and `random_streams.state()` / `set_state()` that of the
   process's streams, so that a run can be saved and go on with the same random numbers.

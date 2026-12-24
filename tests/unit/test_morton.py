@@ -312,3 +312,18 @@ def test_sort_by_key_gathers_strided_views_other_axes_and_empty_arrays():
     )
     assert empty_order.shape == (0,)
     assert empty.shape == (3, 0)
+
+
+def test_the_radix_argsort_kernel_matches_and_has_a_numpy_fallback():
+    from cunumpy._kernels_src.radix_argsort import kernel
+
+    rng = np.random.default_rng(11)
+    keys = rng.integers(-(2**34), 2**34, 50_000, dtype=np.int64)
+    expected = np.argsort(keys, kind="stable")
+    for implementation in ("cpp", "numpy"):
+        if not kernel.host_kernel.kernel.available(implementation):
+            continue
+        order = np.empty(keys.size, dtype=np.int64)
+        with xp.kernels.use_host_kernel_implementation(implementation):
+            kernel(keys, order)
+        np.testing.assert_array_equal(order, expected)

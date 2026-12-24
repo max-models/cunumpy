@@ -59,7 +59,7 @@ cunumpy = "cunumpy"
 where = [ "src" ]
 
 [tool.setuptools.package-data]
-cunumpy = [ "py.typed", "*.pyi", "LLM_GUIDE.md", "cuda/include/cunumpy/*.cuh" ]
+cunumpy = [ "py.typed", "*.pyi", "LLM_GUIDE.md", "cuda/include/cunumpy/*.cuh", "_kernels_src/*/*.cpp" ]
 
 # PRs to devel test against the devel branches of the max-models packages; PRs to main
 # and the release use PyPI only.
