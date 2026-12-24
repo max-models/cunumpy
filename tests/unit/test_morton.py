@@ -327,3 +327,27 @@ def test_the_radix_argsort_kernel_matches_and_has_a_numpy_fallback():
         with xp.kernels.use_host_kernel_implementation(implementation):
             kernel(keys, order)
         np.testing.assert_array_equal(order, expected)
+
+
+def test_sort_by_key_accepts_fortran_ordered_and_read_only_inputs():
+    rng = np.random.default_rng(12)
+    n = 50
+    keys = np.asfortranarray(rng.integers(-10, 10, n))
+    rows = rng.random((3, n))
+    keys.setflags(write=False)
+    rows.setflags(write=False)
+    sorted_keys, order, sorted_rows = xp.algorithms.sort_by_key(keys, rows, axis=-1)
+    assert not keys.flags.writeable and not rows.flags.writeable
+    assert keys.flags.f_contiguous
+    expected = np.argsort(np.asarray(keys), kind="stable")
+    np.testing.assert_array_equal(order, expected)
+    np.testing.assert_array_equal(sorted_keys, keys[expected])
+    np.testing.assert_array_equal(sorted_rows, rows[:, expected])
+
+
+def test_the_default_radix_argsort_is_the_compiled_one():
+    from cunumpy._kernels_src.radix_argsort import kernel
+
+    if emulation_compiler() is None:
+        pytest.skip("no C++ compiler")
+    assert kernel.selected() == "cpp"
