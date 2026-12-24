@@ -4,7 +4,15 @@ import numpy as np
 
 
 def radix_argsort(keys: "int[:]", order: "int[:]") -> None:
-    """Write the stable argsort of ``keys`` to ``order``, by 16-bit LSD digits."""
+    """Write the stable argsort of ``keys`` to ``order``, by 16-bit LSD digits.
+
+    Parameters
+    ----------
+    keys : array of int
+        The sort keys.
+    order : array of int
+        Output permutation, same shape as ``keys``.
+    """
     n = keys.shape[0]
     if n == 0:
         return
