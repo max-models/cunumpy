@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `xp.rng.generator_state(rng)` and `xp.rng.set_generator_state(rng, state)` read and set the
+  state of a NumPy or CuPy generator, and `random_streams.state()` / `set_state()` that of the
+  process's streams, so that a run can be saved and go on with the same random numbers.
 - Fortran host kernels: a kernel folder may hold `<name>_f.f90`, a `bind(C)` subroutine with the
   arguments of the C version (arrays with reversed axes). `CCache` compiles it with `FC` (default
   `gfortran`) and `<PREFIX>_FORTRAN_FLAGS`, with OpenMP also on macOS; the implementation

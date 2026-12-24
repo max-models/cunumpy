@@ -3,7 +3,8 @@
 :data:`random_streams` is one seeded generator per process and backend, with a
 separate stream on every MPI rank (bit generator one of ``BIT_GENERATORS``);
 :func:`get_rng` returns a fresh NumPy or CuPy ``Generator`` for the active
-backend; the ``philox_*`` functions return the counter-based random numbers
+backend; :func:`generator_state` and :func:`set_generator_state` read and set
+the state of a generator, to continue a run; the ``philox_*`` functions return the counter-based random numbers
 of ``cunumpy/random.cuh`` on the host, the same as a CUDA kernel draws::
 
     xp.rng.random_streams.seed(42, rank=comm.Get_rank())
@@ -24,13 +25,16 @@ from cunumpy._philox import (
 from cunumpy._random_streams import (
     BIT_GENERATORS,
     RandomStreams,
+    generator_state,
     get_rng,
     random_streams,
+    set_generator_state,
 )
 
 __all__ = [
     "BIT_GENERATORS",
     "RandomStreams",
+    "generator_state",
     "get_rng",
     "philox4x32_10",
     "philox_normal",
@@ -38,4 +42,5 @@ __all__ = [
     "philox_uniform",
     "philox_uniform2",
     "random_streams",
+    "set_generator_state",
 ]

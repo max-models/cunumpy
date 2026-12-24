@@ -203,6 +203,17 @@ the same results, and different ranks never share numbers. Avoid unseeded
 generators (`np.random.default_rng()` without a seed) anywhere in the time loop:
 one of them makes every run different.
 
+To save a run and go on later with the same numbers, keep the state of the streams,
+and that of every generator a component made for itself:
+
+```python
+state = xp.rng.random_streams.state()  # a dict to pickle
+own = xp.rng.generator_state(rng)
+...
+xp.rng.random_streams.set_state(state)
+xp.rng.set_generator_state(rng, own)
+```
+
 ## Launching
 
 ```bash
