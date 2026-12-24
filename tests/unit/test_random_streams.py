@@ -1,10 +1,18 @@
 """Tests for `xp.rng.random_streams`: one seeded generator per process and backend."""
 
+import pickle
+
 import numpy as np
 import pytest
 
 import cunumpy as xp
-from cunumpy.rng import BIT_GENERATORS, RandomStreams, random_streams
+from cunumpy.rng import (
+    BIT_GENERATORS,
+    RandomStreams,
+    generator_state,
+    random_streams,
+    set_generator_state,
+)
 
 
 @pytest.fixture
@@ -112,3 +120,69 @@ def test_cupy_generator_on_gpu(streams):
         assert isinstance(first, cp.ndarray)
         streams.seed(42, rank=3)
         cp.testing.assert_array_equal(streams.normal(0.0, 1.0, 100), first)
+
+
+@pytest.mark.parametrize("name", BIT_GENERATORS)
+def test_a_generator_goes_on_from_its_state(name):
+    rng = np.random.Generator(getattr(np.random, name)(5))
+    rng.integers(0, 9, 3, dtype=np.uint32)  # leaves half a draw in the generator
+    state = generator_state(rng)
+    expected = rng.integers(0, 9, 5, dtype=np.uint32), rng.standard_normal(7)
+    other = np.random.Generator(getattr(np.random, name)(6))
+    for restored in (rng, other, other):  # the state is not used up
+        set_generator_state(restored, state)
+        drawn = restored.integers(0, 9, 5, dtype=np.uint32), restored.standard_normal(7)
+        assert all(np.array_equal(a, b) for a, b in zip(drawn, expected))
+
+
+def test_a_state_of_another_bit_generator_is_refused():
+    state = generator_state(np.random.Generator(np.random.SFC64(1)))
+    with pytest.raises(ValueError, match="SFC64 does not fit a PCG64"):
+        set_generator_state(np.random.default_rng(1), state)
+
+
+def test_streams_go_on_from_their_state_and_keep_the_shared_generator():
+    streams = RandomStreams()
+    streams.seed(3, rank=2, bit_generator="Philox")
+    shared = streams.generator("numpy")
+    shared.random(5)
+    np.random.random(3)
+    state = pickle.loads(pickle.dumps(streams.state()))
+    expected = shared.random(4), np.random.random(2)
+    streams.set_state(state)
+    assert streams.generator("numpy") is shared
+    assert np.array_equal(shared.random(4), expected[0])
+    assert np.array_equal(np.random.random(2), expected[1])
+    # a new object, whose generator is not made yet, and one not used before saving
+    new = RandomStreams()
+    new.set_state(state)
+    assert np.array_equal(new.generator("numpy").random(4), expected[0])
+    assert repr(new) == repr(streams)
+    unused = RandomStreams()
+    unused.seed(3, rank=2)
+    state = unused.state()
+    first = unused.generator("numpy").random(3)
+    unused.set_state(state)
+    assert np.array_equal(unused.generator("numpy").random(3), first)
+    empty = RandomStreams()
+    empty.set_state(RandomStreams().state())
+    assert repr(empty) == repr(RandomStreams())
+
+
+def test_a_cupy_generator_goes_on_from_its_state():
+    cupy = pytest.importorskip("cupy")
+    if not cupy.cuda.is_available():
+        pytest.skip("needs a GPU")
+    rng = cupy.random.default_rng(4)
+    rng.random(1000)
+    state = generator_state(rng)
+    assert isinstance(state["state"], np.ndarray)
+    expected = rng.random(100).get()
+    other = cupy.random.default_rng(9)
+    set_generator_state(other, state)
+    assert np.array_equal(other.random(100).get(), expected)
+    with pytest.raises(ValueError, match="does not fit"):
+        set_generator_state(np.random.default_rng(1), state)
+    state["state"] = state["state"][:8]
+    with pytest.raises(ValueError, match="8 bytes"):
+        set_generator_state(other, state)

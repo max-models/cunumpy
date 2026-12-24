@@ -10,18 +10,89 @@ MPI programs.
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import numpy as np
 
 from cunumpy.xp import get_backend
 
-__all__ = ["BIT_GENERATORS", "RandomStreams", "random_streams"]
+__all__ = [
+    "BIT_GENERATORS",
+    "RandomStreams",
+    "generator_state",
+    "random_streams",
+    "set_generator_state",
+]
 
 BIT_GENERATORS = ("MT19937", "PCG64", "PCG64DXSM", "Philox", "SFC64")
 """NumPy bit generators :meth:`RandomStreams.seed` accepts by name."""
 
 _BACKEND_KEYS = {"numpy": 0, "cupy": 1}
+
+
+def generator_state(rng: Any) -> dict[str, Any]:
+    """Return a copy of the state of a NumPy or CuPy generator.
+
+    Parameters
+    ----------
+    rng : numpy.random.Generator or cupy.random.Generator
+        The generator; it does not advance.
+
+    Returns
+    -------
+    dict
+        ``{"bit_generator": name, ...}`` of Python and NumPy values only, for
+        :func:`set_generator_state`: NumPy's own state dictionary, or for CuPy
+        the ``"state"`` bytes of its device array (some megabytes).
+
+    Examples
+    --------
+    >>> rng = np.random.default_rng(1)
+    >>> state = xp.rng.generator_state(rng)
+    >>> first = rng.random()
+    >>> xp.rng.set_generator_state(rng, state)
+    >>> rng.random() == first
+    True
+    """
+    bits = rng.bit_generator
+    if isinstance(rng, np.random.Generator):
+        return copy.deepcopy(bits.state)
+    return {"bit_generator": type(bits).__name__, "state": bits._state.get()}
+
+
+def set_generator_state(rng: Any, state: dict[str, Any]) -> None:
+    """Set a generator to a state from :func:`generator_state`, in place.
+
+    The components that share the generator all go on from the state.
+
+    Parameters
+    ----------
+    rng : numpy.random.Generator or cupy.random.Generator
+        A generator of the kind the state is from.
+    state : dict
+        The state.
+
+    Raises
+    ------
+    ValueError
+        If the state is from another bit generator (as from the other backend).
+    """
+    bits = rng.bit_generator
+    name = type(bits).__name__
+    if state["bit_generator"] != name:
+        raise ValueError(
+            f"a state of {state['bit_generator']} does not fit a {name} generator"
+        )
+    if isinstance(rng, np.random.Generator):
+        bits.state = state
+        return
+    if state["state"].shape != bits._state.shape:
+        raise ValueError(
+            f"a state of {state['state'].size} bytes does not fit a generator of "
+            f"{bits._state.size}"
+        )
+    bits._state.set(state["state"])
 
 
 class RandomStreams:
@@ -169,6 +240,55 @@ class RandomStreams:
         import cupy
 
         return cupy.random.default_rng(int(seed))
+
+    def state(self) -> dict[str, Any]:
+        """Return a copy of the state of all generators, to continue a run.
+
+        Holds the seed, the generators created so far and NumPy's global random
+        state; not CuPy's global one (``cupy.random.rand`` and the like).
+
+        Returns
+        -------
+        dict
+            Python and NumPy values only, for :meth:`set_state`.
+        """
+        sequence = self._sequence
+        return {
+            "bit_generator": self._bit_generator,
+            "seed": None
+            if sequence is None
+            else (sequence.entropy, tuple(sequence.spawn_key)),
+            "generators": {
+                backend: generator_state(rng)
+                for backend, rng in self._generators.items()
+            },
+            "numpy": np.random.get_state(),
+        }
+
+    def set_state(self, state: dict[str, Any]) -> None:
+        """Go on from a state of :meth:`state`.
+
+        Generators that exist are set in place, so that the components that
+        share them go on too.
+
+        Parameters
+        ----------
+        state : dict
+            The state.
+        """
+        self._bit_generator = state["bit_generator"]
+        self._sequence = (
+            None
+            if state["seed"] is None
+            else np.random.SeedSequence(
+                entropy=state["seed"][0], spawn_key=state["seed"][1]
+            )
+        )
+        for backend in set(self._generators) - set(state["generators"]):
+            del self._generators[backend]
+        for backend, saved in state["generators"].items():
+            set_generator_state(self.generator(backend), saved)
+        np.random.set_state(state["numpy"])
 
     def _rng(self, rng: Any) -> Any:
         return self.generator() if rng is None else rng
