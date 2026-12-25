@@ -25,7 +25,10 @@ dependencies = [
   "array-api-compat",
   "maybempi>=0.1.2",
   "numpy",
-  "scope-profiler>=0.7.5",
+  "scope-profiler>=0.8.0",
+  # the BLAS and OpenMP thread pools (cunumpy.threads); 3.7 reads scipy_openblas and
+  # OpenMP-built OpenBLAS correctly
+  "threadpoolctl>=3.7",
 ]
 
 optional-dependencies.dev = [
@@ -35,16 +38,19 @@ optional-dependencies.dev = [
   "ruff",
 ]
 # the API reference of the docs site (docs/, Astro + Starlight) reads the docstrings with griffe;
-# the shared docs workflow registers an ipykernel even without notebooks
-optional-dependencies.docs = [ "griffe", "ipykernel" ]
+# the shared docs workflow registers an ipykernel even without notebooks; scope-profiler writes
+# the Profiling section (make profiling)
+optional-dependencies.docs = [ "griffe", "ipykernel", "scope-profiler[pproc,site]>=0.9.0" ]
 optional-dependencies.metal = [ "mlx; sys_platform == 'darwin' and platform_machine == 'arm64'" ]
 optional-dependencies.jax = [ "jax" ]
 optional-dependencies.julia = [ "juliacall" ]
 optional-dependencies.mlx = [ "mlx; sys_platform == 'darwin' and platform_machine == 'arm64'" ]
 optional-dependencies.torch = [ "torch" ]
 optional-dependencies.test = [ "coverage", "pytest", "scipy" ]
-optional-dependencies.test-compiled = [ "cunumpy[test]", "pyccel" ]
+# meson and ninja: Pyccel builds its STC library with them for a compiler configuration
+optional-dependencies.test-compiled = [ "cunumpy[test]", "meson", "ninja", "pyccel" ]
 urls."Source" = "https://github.com/max-models/cunumpy"
+scripts.cunumpy = "cunumpy._compile:main"
 
 [project.entry-points."scope_profiler.opt_in_tags"]
 cunumpy = "cunumpy"
@@ -53,7 +59,7 @@ cunumpy = "cunumpy"
 where = [ "src" ]
 
 [tool.setuptools.package-data]
-cunumpy = [ "py.typed", "*.pyi", "LLM_GUIDE.md", "cuda/include/cunumpy/*.cuh" ]
+cunumpy = [ "py.typed", "*.pyi", "LLM_GUIDE.md", "cuda/include/cunumpy/*.cuh", "_kernels_src/*/*.cpp" ]
 
 # PRs to devel test against the devel branches of the max-models packages; PRs to main
 # and the release use PyPI only.

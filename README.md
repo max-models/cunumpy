@@ -29,7 +29,7 @@ never hide a NumPy name:
 | `xp.cuda` | CUDA only: devices, streams, CUDA graphs (`capture_graph`), debug mode, CUDA headers |
 | `xp.rng` | `random_streams`, `get_rng`, `philox_*` |
 | `xp.algorithms` | `morton_*`, `sort_by_key`, `cell_offsets`, `segment_boundaries`, `segment_sum`, `SegmentPlan` |
-| `xp.mpi` | `mpi_buffer`, reusable `MPIStaging`, CUDA-aware MPI |
+| `xp.mpi` | `mpi_buffer`, reusable `MPIStaging`, CUDA-aware MPI detection |
 | `xp.profiling` | `timed_region`, `nvtx_range`, `count_transfers` |
 | `xp.memory` | `HostStaging`, `DeviceMirror` |
 | `xp.petsc` | `petsc_vec` |
@@ -38,12 +38,12 @@ never hide a NumPy name:
 
 Everything except `xp.cuda`, `xp.arguments` and `CudaKernel` works on both backends.
 `MetalKernel` runs Metal kernels on the GPU of an Apple silicon Mac (MLX, float32, NumPy arrays;
-`pip install 'cunumpy[metal]'`, see [the guide](https://max-models.github.io/cunumpy/kernels/metal-kernel/)).
+`uv add 'cunumpy[metal]'`, see [the guide](https://max-models.github.io/cunumpy/kernels/metal-kernel/)).
 
 ## Install
 
 ```bash
-python -m pip install cunumpy
+uv add cunumpy
 ```
 
 NumPy and `array-api-compat` are installed as dependencies. To use a GPU,
@@ -213,11 +213,13 @@ For MPI programs with one rank per GPU, the startup sequence is:
    is current at `MPI_Init`; without it, every rank of a node would use
    device 0.
 2. `from mpi4py import MPI` initializes MPI.
-3. `require_cuda_aware_mpi()` (or `mpi_is_cuda_aware(comm)`) checks, with one
-   tiny device `Sendrecv` on every rank, that the MPI library can pass device
-   buffers at all. Passing CuPy arrays to a plain MPI build segfaults or
-   silently sends garbage; the check turns that into a clear error at
-   startup. It is a no-op on the NumPy backend.
+3. `detect_mpi_cuda_aware()` queries the MPI library (`MPIX_Query_cuda_support`
+   on Open MPI, `MPICH_GPU_SUPPORT_ENABLED` on MPICH/Cray) without touching
+   devices; `mpi_buffer()` uses it automatically on the first device buffer and
+   stages through the host when the library is unknown. `require_cuda_aware_mpi()`
+   (or `mpi_is_cuda_aware(comm)`) is the stronger check: one tiny device
+   `Sendrecv` on every rank, raising a clear error on a plain MPI build. It is a
+   no-op on the NumPy backend.
 4. `synchronize_for_mpi(*buffers)` before every MPI call with device buffers:
    kernels run asynchronously, and MPI would otherwise send a buffer a kernel
    is still writing, without an error.

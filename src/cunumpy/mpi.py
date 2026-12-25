@@ -14,9 +14,13 @@ serially without starting MPI. These come from the `maybempi
         comm.Allreduce(MPI.IN_PLACE, buf, op=MPI.SUM)
 
 :func:`mpi_buffer` hands an array to mpi4py: the device array itself when the
-MPI library is CUDA-aware, a host copy otherwise; :func:`mpi_is_cuda_aware`
-finds out which. ``local_rank`` is the rank of this process on its node
-(to pick a GPU, see :func:`cunumpy.cuda.bind_local_device`).
+MPI library is CUDA-aware (a contiguous device copy for a non-contiguous view),
+a host copy otherwise. :func:`detect_mpi_cuda_aware` asks the MPI library
+(Open MPI's ``MPIX_Query_cuda_support`` or MPICH's
+``MPICH_GPU_SUPPORT_ENABLED``) and falls back to host staging when the answer
+is unknown; :func:`mpi_is_cuda_aware` verifies by exchanging a tiny device
+buffer. ``local_rank`` is the rank of this process on its node (to pick a GPU,
+see :func:`cunumpy.cuda.bind_local_device`).
 
 mpi4py is imported only by the functions that need it. See :doc:`/guides/mpi`.
 """
@@ -36,10 +40,12 @@ from maybempi import (
 
 from cunumpy._mpi import (
     MPIStaging,
+    detect_mpi_cuda_aware,
     exchange,
     get_mpi_cuda_aware,
     mpi_buffer,
     mpi_is_cuda_aware,
+    mpi_library_cuda_aware,
     require_cuda_aware_mpi,
     set_mpi_cuda_aware,
     synchronize_for_mpi,
@@ -67,6 +73,7 @@ __all__ = [
     "SerialMPI",
     "SerialRequest",
     "SerialStatus",
+    "detect_mpi_cuda_aware",
     "exchange",
     "get_mpi",
     "get_mpi_cuda_aware",
@@ -75,6 +82,7 @@ __all__ = [
     "local_rank",
     "mpi_buffer",
     "mpi_is_cuda_aware",
+    "mpi_library_cuda_aware",
     "require_cuda_aware_mpi",
     "set_mpi_cuda_aware",
     "synchronize_for_mpi",

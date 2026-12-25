@@ -1,16 +1,21 @@
-"""Pairs of host and CUDA kernels, chosen by the backend or by the arguments.
+"""Host kernels and their CUDA counterparts, chosen by the backend or by the arguments.
 
 A :class:`~cunumpy.kernels.Kernel` holds a host kernel (a
-:class:`~cunumpy.kernels.PyccelKernel`) and, optionally, its CUDA counterpart
-(a :class:`~cunumpy.kernels.CudaKernel`), so a code base can port its kernels
-to CUDA one by one. :class:`~cunumpy.kernels.KernelCatalog` collects such
-pairs from a package with one folder per kernel (see :doc:`/kernels/dispatch`)::
+:class:`~cunumpy.kernels.PyccelKernel`) and, optionally, CUDA versions of it:
+in CUDA C (a :class:`~cunumpy.kernels.CudaKernel`) or in Python
+(a :class:`~cunumpy.kernels.CupyJitKernel` or
+:class:`~cunumpy.kernels.NumbaCudaKernel`), so a code base can port its kernels
+to the GPU one by one. :class:`~cunumpy.kernels.KernelCatalog` collects them
+from a package with one folder per kernel (see :doc:`/kernels/dispatch`)::
 
     my_kernels/
     ├── __init__.py              # catalog = KernelCatalog.from_package(__name__)
     ├── push/
     │   ├── push_kernels.py      # def push(...): ...   (host kernel)
-    │   └── push_cuda.cu         # __global__ void push(...)   (CUDA kernel)
+    │   └── push_cuda.cu         # __global__ void push(...)   (CUDA C kernel)
+    ├── sort/
+    │   ├── sort_kernels.py
+    │   └── sort_cupy_jit.py     # @jit.rawkernel() def sort(...)   (Python CUDA kernel)
     └── deposit/
         └── deposit_kernels.py   # not ported yet
 """
@@ -21,9 +26,12 @@ import ast
 import importlib
 import importlib.util
 import inspect
+import os
+import pkgutil
 import sys
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -32,8 +40,14 @@ import array_api_compat
 import numpy as np
 import scope_profiler as sp
 
-from cunumpy._cuda_kernel import CudaKernel, _compile_in_threads
+from cunumpy._cuda_kernel import (
+    CudaKernel,
+    CudaKernelTemplate,
+    _compile_in_threads,
+    cuda_kernel_from_file,
+)
 from cunumpy._kernel import (
+    DEVICE_KERNEL_ORDER,
     CompiledHostKernel,
     HostImplementations,
     PyccelKernel,
@@ -42,11 +56,17 @@ from cunumpy._kernel import (
     resolve_host,
 )
 from cunumpy._profile_tags import _PROFILE_TAGS
+from cunumpy._python_kernels import CupyJitKernel, NumbaCudaKernel, PythonDeviceKernel
 from cunumpy._transfers import _ACTIVE as _COUNTERS
 from cunumpy._transfers import _record
 from cunumpy.xp import get_backend
 
 __all__ = ["Kernel", "KernelCatalog"]
+
+DeviceKernel = CudaKernel | CudaKernelTemplate | CupyJitKernel | NumbaCudaKernel
+
+#: The other file name suffix of a CUDA C kernel in a kernel folder (besides ``_cuda.cu``).
+CUDA_C_SUFFIX = "_cuda_c.cu"
 
 _MISSING_CUDA = ("raise", "fallback")
 _DISPATCH = ("backend", "arrays")
@@ -98,6 +118,21 @@ def _pyccel_stub_parameters(function: Any) -> list[str] | None:
     return None
 
 
+def _compiled_loader(
+    compile_c: Callable[..., Callable[..., Any]],
+    source: Path,
+    name: str,
+    reference: Callable[[], Callable[..., Any]],
+    **options: Any,
+) -> Callable[[], Callable[..., Any]]:
+    """Return the loader of a C, C++ or Fortran host kernel, compiled on first use."""
+
+    def load() -> Callable[..., Any]:
+        return compile_c(source, name, reference(), **options)
+
+    return load
+
+
 def _import_loader(module: str, name: str) -> Callable[[], Callable[..., Any]]:
     """Return a loader of function `name` of `module` (imported on first use)."""
     return lambda: getattr(importlib.import_module(module), name)
@@ -133,6 +168,29 @@ def _positional_parameters(function: Any) -> list[str] | None:
     return [p.name for p in signature.parameters.values() if p.kind in positional]
 
 
+def _device_kernel_argument(
+    kernel: Any,
+    cls: type[PythonDeviceKernel],
+    keyword: str,
+) -> PythonDeviceKernel | None:
+    """Return `kernel` as an instance of `cls`, wrapping a function."""
+    if kernel is None or isinstance(kernel, cls):
+        return kernel
+    if isinstance(
+        kernel, (CudaKernel, CudaKernelTemplate, PythonDeviceKernel)
+    ) or not callable(kernel):
+        raise TypeError(
+            f"{keyword} must be a {cls.__name__}, a function or None, "
+            f"got {type(kernel).__name__}",
+        )
+    return cls(kernel)
+
+
+def _load_error(kernel: Any) -> str:
+    error = getattr(kernel, "error", None)
+    return "" if error is None else f": {type(error).__name__}: {error}"
+
+
 def _source_root(package: str) -> Path:
     """Return the directory containing the top-level package of `package`."""
     top = importlib.import_module(package.partition(".")[0])
@@ -142,24 +200,38 @@ def _source_root(package: str) -> Path:
 
 
 class Kernel:
-    """A host kernel and its CUDA counterpart; a call runs the one matching the backend.
+    """A host kernel and its CUDA versions; a call runs the one matching the backend.
 
-    See :doc:`/kernels/dispatch` for the porting workflow.
+    The device side can have up to three implementations: a CUDA C kernel
+    (``"cuda_c"``), and CUDA kernels written in Python with ``cupyx.jit``
+    (``"cupy_jit"``) or numba-cuda (``"numba_cuda"``). On the device a call
+    runs the first available one in this order, or the one chosen with
+    :func:`~cunumpy.kernels.set_device_kernel_implementation`. See
+    :doc:`/kernels/dispatch` for the porting workflow and
+    :doc:`/kernels/python-kernels` for the Python ones.
 
     Parameters
     ----------
     host_kernel : PyccelKernel or callable
         The host kernel. A plain callable is wrapped in a
         :class:`~cunumpy.kernels.PyccelKernel`.
-    cuda_kernel : CudaKernel, optional
-        The CUDA kernel; None if it has not been written yet.
+    cuda_kernel : CudaKernel or CudaKernelTemplate, optional
+        The CUDA C kernel; None if it has not been written yet. A
+        :class:`~cunumpy.kernels.CudaKernelTemplate` is instantiated for the
+        dtypes of each call's arrays.
+    cupy_jit_kernel : CupyJitKernel or callable, optional
+        The kernel in Python with ``cupyx.jit``; a function is wrapped in a
+        :class:`~cunumpy.kernels.CupyJitKernel`.
+    numba_cuda_kernel : NumbaCudaKernel or callable, optional
+        The kernel in Python with numba-cuda; a function is wrapped in a
+        :class:`~cunumpy.kernels.NumbaCudaKernel`.
     name : str, optional
         Name of the kernel; by default the name of the host kernel.
     missing_cuda : {"raise", "fallback"}, optional
-        Behavior on the device without CUDA kernel: ``"raise"`` (default)
-        raises ``NotImplementedError``; ``"fallback"`` calls the host kernel,
-        which copies the arrays to the host and back at every call (a
-        ``RuntimeWarning`` is emitted once).
+        Behavior on the device without a (loadable) device implementation:
+        ``"raise"`` (default) raises ``NotImplementedError``; ``"fallback"``
+        calls the host kernel, which copies the arrays to the host and back at
+        every call (a ``RuntimeWarning`` is emitted once).
     cuda_path : str or Path, optional
         Where the CUDA kernel is expected, named in the error if it is missing.
     host_options : mapping, optional
@@ -184,15 +256,18 @@ class Kernel:
         If `dispatch` or `missing_cuda` is unknown, or `host_options` is
         given with a ``PyccelKernel``.
     TypeError
-        If `cuda_kernel` is not a :class:`~cunumpy.kernels.CudaKernel`.
+        If `cuda_kernel` is not a :class:`~cunumpy.kernels.CudaKernel` or
+        :class:`~cunumpy.kernels.CudaKernelTemplate`, or a Python device
+        kernel is of the wrong kind.
 
     Notes
     -----
-    Both kernels take the same arguments, except that the CUDA kernel gets the
-    launch size and argument objects in their CUDA form: the caller passes
-    the host object (e.g. a Pyccel class) on the host and the CUDA one (e.g. a
-    :class:`~cunumpy.arguments.CudaStructArguments`) on the device; see
-    :doc:`/kernels/arguments`.
+    All implementations take the same arguments, except that the device ones
+    get the launch size and argument objects in their CUDA form: the caller
+    passes the host object (e.g. a Pyccel class) on the host and the CUDA one
+    (e.g. a :class:`~cunumpy.arguments.CudaStructArguments`) on the device; see
+    :doc:`/kernels/arguments`. The Python device kernels take no C structs:
+    group their arguments in a :class:`~cunumpy.arguments.CudaArguments`.
 
     Examples
     --------
@@ -208,8 +283,10 @@ class Kernel:
     def __init__(
         self,
         host_kernel: PyccelKernel | Callable[..., Any],
-        cuda_kernel: CudaKernel | None = None,
+        cuda_kernel: CudaKernel | CudaKernelTemplate | None = None,
         *,
+        cupy_jit_kernel: CupyJitKernel | Callable[..., Any] | None = None,
+        numba_cuda_kernel: NumbaCudaKernel | Callable[..., Any] | None = None,
         name: str | None = None,
         missing_cuda: str = "raise",
         cuda_path: str | Path | None = None,
@@ -224,9 +301,11 @@ class Kernel:
             raise ValueError(
                 f"missing_cuda must be one of {_MISSING_CUDA}, got {missing_cuda!r}",
             )
-        if cuda_kernel is not None and not isinstance(cuda_kernel, CudaKernel):
+        if cuda_kernel is not None and not isinstance(
+            cuda_kernel, (CudaKernel, CudaKernelTemplate)
+        ):
             raise TypeError(
-                "cuda_kernel must be a CudaKernel or None, "
+                "cuda_kernel must be a CudaKernel, a CudaKernelTemplate or None, "
                 f"got {type(cuda_kernel).__name__}",
             )
         if not isinstance(host_kernel, PyccelKernel):
@@ -242,6 +321,20 @@ class Kernel:
             host_kernel._parameters = self.host_parameters
         self._host_kernel = host_kernel
         self._cuda_kernel = cuda_kernel
+        candidates = {
+            "cuda_c": cuda_kernel,
+            "cupy_jit": _device_kernel_argument(
+                cupy_jit_kernel, CupyJitKernel, "cupy_jit_kernel"
+            ),
+            "numba_cuda": _device_kernel_argument(
+                numba_cuda_kernel, NumbaCudaKernel, "numba_cuda_kernel"
+            ),
+        }
+        self._device_kernels: dict[str, DeviceKernel] = {
+            key: candidates[key]
+            for key in DEVICE_KERNEL_ORDER
+            if candidates[key] is not None
+        }
         self._name = name if name is not None else host_kernel.name
         self._region = f"cunumpy.kernel.{self._name}"
         self._missing_cuda = missing_cuda
@@ -257,14 +350,19 @@ class Kernel:
         *,
         host_suffix: str = "_kernels",
         cuda_suffix: str = "_cuda.cu",
+        cupy_jit_suffix: str = "_cupy_jit",
+        numba_cuda_suffix: str = "_numba_cuda",
         test_args_suffix: str | None = "_test_args",
         check_name_length: bool = True,
         missing_cuda: str = "raise",
         host_options: Mapping[str, Any] | None = None,
         outputs: Sequence[int | str] | str | None = None,
         include_dirs: Sequence[str | Path] | None = None,
+        libraries: Sequence[str] = (),
+        library_dirs: Sequence[str | Path] = (),
         dispatch: str = "backend",
         compile_host: Callable[[Any], Any] | None = None,
+        compile_c: Callable[..., Callable[..., Any]] | None = None,
         extra_implementations: (
             Mapping[str, Callable[[], Callable[..., Any]]] | None
         ) = None,
@@ -273,12 +371,24 @@ class Kernel:
         """Build the kernel of one kernel folder.
 
         Each version of ``<name>`` in the folder is an implementation:
-        ``<name><host_suffix>.py`` gives ``"pyccel"`` (compiled with
-        `compile_host` on first use) and ``"python"`` (uncompiled),
+        ``<name>_cpp.cpp`` gives ``"cpp"``, ``<name>_c.c`` gives ``"c"`` and
+        ``<name>_f.f90`` gives ``"fortran"`` (compiled with `compile_c` on first
+        use, with the arguments of the Pyccel version, see
+        :class:`~cunumpy.kernels.CCache`), ``<name><host_suffix>.py`` gives
+        ``"pyccel"`` (compiled with `compile_host` on first use) and
+        ``"python"`` (uncompiled),
         ``<name>_numba.py`` gives ``"numba"``, ``<name>_numpy.py`` gives
-        ``"numpy"`` and ``<name><cuda_suffix>`` the CUDA kernel. The host ones
-        form a :class:`~cunumpy.kernels.HostImplementations`. Nothing is
-        compiled here: the host module is imported, the CUDA source parsed.
+        ``"numpy"``; on the device ``<name><cuda_suffix>`` (or
+        ``<name>_cuda_c.cu``) gives ``"cuda_c"``, ``<name><cupy_jit_suffix>.py``
+        gives ``"cupy_jit"`` and ``<name><numba_cuda_suffix>.py`` gives
+        ``"numba_cuda"`` (the function ``<name>`` of the module, plain or
+        decorated by its JIT). The host ones form a
+        :class:`~cunumpy.kernels.HostImplementations`. Nothing is compiled or
+        imported here, only the CUDA C source parsed: each module is imported
+        when its implementation is first used, so a module that cannot be
+        imported (e.g. a Pyccel source in a Python without Pyccel, such as
+        Pyodide, or a ``cupyx.jit`` kernel without CuPy) leaves the other
+        implementations usable.
 
         Parameters
         ----------
@@ -287,7 +397,12 @@ class Kernel:
         host_suffix : str, optional
             Module name suffix of the host kernel.
         cuda_suffix : str, optional
-            File name suffix of the CUDA kernel.
+            File name suffix of the CUDA C kernel. With the default,
+            ``<name>_cuda_c.cu`` is found too.
+        cupy_jit_suffix : str, optional
+            Module name suffix of the ``cupyx.jit`` kernel.
+        numba_cuda_suffix : str, optional
+            Module name suffix of the numba-cuda kernel.
         test_args_suffix : str or None, optional
             Module name suffix of the test arguments; None disables them.
         check_name_length : bool, optional
@@ -303,20 +418,38 @@ class Kernel:
             :func:`~cunumpy.kernels.outputs_from_annotations`). An
             ``"outputs"`` entry of `host_options` takes precedence.
         include_dirs : sequence of str or Path, optional
-            Include directories of the CUDA kernel besides the folder; by
-            default the directory containing the top-level package.
+            Include directories of the CUDA, C, C++ and Fortran kernels besides
+            the folder (a relative one is relative to it); by default the
+            directory containing the top-level package.
+        libraries : sequence of str, optional
+            External libraries the C, C++ and Fortran kernels are linked with, by
+            linker name (``["lapack", "blas"]``).
+        library_dirs : sequence of str or Path, optional
+            Directories of the `libraries` outside the system's (a relative one
+            is relative to the folder).
         dispatch : {"backend", "arrays"}, optional
             Passed on to :class:`~cunumpy.kernels.Kernel`.
         compile_host : callable, optional
             Returns the compiled form of the host module (e.g. a wrapper of
             ``pyccel.epyccel`` with a cache); cunumpy compiles nothing itself.
             If it raises, the ``"pyccel"`` implementation is unavailable.
+        compile_c : callable, optional
+            ``compile_c(source, name, reference, include_dirs=..., libraries=...,
+            library_dirs=...)`` returns the compiled C, C++ or Fortran kernel
+            (:meth:`CCache.compile <cunumpy.kernels.CCache.compile>`); without it
+            ``<name>_c.c``, ``<name>_cpp.cpp`` and ``<name>_f.f90`` are ignored.
+            If it raises, that implementation is unavailable and a call runs the next one.
         extra_implementations : mapping, optional
             Loaders of further host implementations by name, e.g.
             ``{"numpy": lambda: push_numpy}``.
         **cuda_options
             Passed on to :meth:`CudaKernel.from_file
-            <cunumpy.kernels.CudaKernel.from_file>`, e.g. ``block_size``.
+            <cunumpy.kernels.CudaKernel.from_file>`, e.g. ``block_size``;
+            ``block_size``, ``n_threads_from`` and ``debug`` also to the Python
+            device kernels. A CUDA function template becomes a
+            :class:`~cunumpy.kernels.CudaKernelTemplate`, its types deduced
+            from the argument dtypes, unless ``template_args`` is a sequence
+            (see :func:`~cunumpy.cuda.cuda_kernel_from_file`).
 
         Returns
         -------
@@ -329,6 +462,8 @@ class Kernel:
             If `package` is not a package.
         FileNotFoundError
             If the folder has no host kernel module.
+        ValueError
+            If the folder has both ``<name>_cuda.cu`` and ``<name>_cuda_c.cu``.
 
         See Also
         --------
@@ -369,29 +504,49 @@ class Kernel:
             and (folder / f"{name}{test_args_suffix}.py").is_file()
         ):
             test_args = f"{package}.{name}{test_args_suffix}"
-        module = importlib.import_module(f"{package}.{name}{host_suffix}")
-        python = getattr(module, name)
-        if outputs is not None and "outputs" not in (host_options or {}):
-            declared = (
-                outputs_from_annotations(python)
-                if isinstance(outputs, str) and outputs == "annotations"
-                else outputs
+        if isinstance(outputs, str) and outputs != "annotations":
+            raise ValueError(
+                f"outputs must be a sequence of names/indices or 'annotations', "
+                f"got {outputs!r}",
             )
-            if isinstance(outputs, str) and outputs != "annotations":
-                raise ValueError(
-                    f"outputs must be a sequence of names/indices or 'annotations', "
-                    f"got {outputs!r}",
-                )
-            if declared is not None:
-                host_options = {**(host_options or {}), "outputs": declared}
+        for option, value in (
+            ("libraries", libraries),
+            ("library_dirs", library_dirs),
+            ("include_dirs", include_dirs),
+        ):
+            if isinstance(value, (str, Path)):
+                raise TypeError(f"{option} of {package} takes a list, got {value!r}")
+        host_module = f"{package}.{name}{host_suffix}"
+
+        def python() -> Callable[..., Any]:
+            return getattr(importlib.import_module(host_module), name)
+
+        def pyccel() -> Callable[..., Any]:
+            return getattr(compile_host(importlib.import_module(host_module)), name)
+
+        if include_dirs is None:
+            include_dirs = (_source_root(package),)
+        include_dirs = tuple(folder / directory for directory in include_dirs)
         loaders: dict[str, Callable[[], Callable[..., Any]]] = {
-            "python": lambda: python,
-            "pyccel": (
-                (lambda: getattr(compile_host(module), name))
-                if compile_host is not None
-                else (lambda: python)
-            ),
+            "python": python,
+            "pyccel": pyccel if compile_host is not None else python,
         }
+        if compile_c is not None:
+            for implementation, file in (
+                ("cpp", f"{name}_cpp.cpp"),
+                ("c", f"{name}_c.c"),
+                ("fortran", f"{name}_f.f90"),
+            ):
+                if (folder / file).is_file():
+                    loaders[implementation] = _compiled_loader(
+                        compile_c,
+                        folder / file,
+                        name,
+                        python,
+                        include_dirs=include_dirs,
+                        libraries=tuple(libraries),
+                        library_dirs=tuple(folder / d for d in library_dirs),
+                    )
         for implementation in ("numba", "numpy"):
             if (folder / f"{name}_{implementation}.py").is_file():
                 loaders[implementation] = _import_loader(
@@ -399,19 +554,51 @@ class Kernel:
                     name,
                 )
         loaders.update(extra_implementations or {})
-        host = HostImplementations(name, loaders)
-        if include_dirs is None:
-            include_dirs = (_source_root(package),)
-        cuda_options["include_dirs"] = tuple(include_dirs)
+        host = HostImplementations(name, loaders, package.split(".", 1)[0])
+        if outputs is not None and "outputs" not in (host_options or {}):
+            declared = (
+                outputs_from_annotations(host.reference)
+                if outputs == "annotations"
+                else outputs
+            )
+            if declared is not None:
+                host_options = {**(host_options or {}), "outputs": declared}
+        python_options = {
+            key: cuda_options[key]
+            for key in ("block_size", "n_threads_from", "debug")
+            if key in cuda_options
+        }
+        cuda_options["include_dirs"] = include_dirs
         cuda_path = folder / f"{name}{cuda_suffix}"
+        if cuda_suffix == "_cuda.cu":
+            alternative = folder / f"{name}{CUDA_C_SUFFIX}"
+            if alternative.is_file():
+                if cuda_path.is_file():
+                    raise ValueError(
+                        f"kernel folder {folder} has both {cuda_path.name} and "
+                        f"{alternative.name}; keep one",
+                    )
+                cuda_path = alternative
         cuda_kernel = (
-            CudaKernel.from_file(cuda_path, name, **cuda_options)
+            cuda_kernel_from_file(cuda_path, name, **cuda_options)
             if cuda_path.is_file()
             else None
         )
+        python_kernels: dict[str, PythonDeviceKernel] = {}
+        for keyword, cls_, suffix in (
+            ("cupy_jit_kernel", CupyJitKernel, cupy_jit_suffix),
+            ("numba_cuda_kernel", NumbaCudaKernel, numba_cuda_suffix),
+        ):
+            if (folder / f"{name}{suffix}.py").is_file():
+                python_kernels[keyword] = cls_(
+                    name=name,
+                    loader=_import_loader(f"{package}.{name}{suffix}", name),
+                    **python_options,
+                )
         return cls(
             host,
             cuda_kernel,
+            **python_kernels,
             name=name,
             missing_cuda=missing_cuda,
             cuda_path=cuda_path,
@@ -431,18 +618,33 @@ class Kernel:
         return self._host_kernel
 
     @property
-    def cuda_kernel(self) -> CudaKernel | None:
+    def cuda_kernel(self) -> CudaKernel | CudaKernelTemplate | None:
         """The CUDA kernel, or None if there is none."""
         return self._cuda_kernel
 
     @property
+    def cupy_jit_kernel(self) -> CupyJitKernel | None:
+        """The ``cupyx.jit`` kernel, or None if there is none."""
+        return self._device_kernels.get("cupy_jit")  # type: ignore[return-value]
+
+    @property
+    def numba_cuda_kernel(self) -> NumbaCudaKernel | None:
+        """The numba-cuda kernel, or None if there is none."""
+        return self._device_kernels.get("numba_cuda")  # type: ignore[return-value]
+
+    @property
+    def device_kernels(self) -> dict[str, DeviceKernel]:
+        """The device kernels by implementation name, in the order of automatic selection."""
+        return dict(self._device_kernels)
+
+    @property
     def has_cuda(self) -> bool:
-        """Whether there is a CUDA kernel."""
-        return self._cuda_kernel is not None
+        """Whether there is a device kernel (CUDA C or Python), loadable or not."""
+        return bool(self._device_kernels)
 
     @property
     def missing_cuda(self) -> str:
-        """Behavior on the device without CUDA kernel: ``"raise"`` or ``"fallback"``."""
+        """Behavior on the device without device kernel: ``"raise"`` or ``"fallback"``."""
         return self._missing_cuda
 
     @property
@@ -471,7 +673,9 @@ class Kernel:
         """Return the parameter names of the host kernel.
 
         Read from the Python function (the uncompiled version of a
-        :class:`~cunumpy.kernels.CompiledHostKernel`), or else from the
+        :class:`~cunumpy.kernels.CompiledHostKernel`, the
+        :attr:`~cunumpy.kernels.HostImplementations.reference` of a
+        :class:`~cunumpy.kernels.HostImplementations`), or else from the
         ``__pyccel__/<module>.pyi`` stub Pyccel writes next to a compiled module.
 
         Returns
@@ -480,8 +684,10 @@ class Kernel:
             The names, or None if neither source is available.
         """
         function = self._host_kernel.kernel
-        if isinstance(function, (CompiledHostKernel, HostImplementations)):
+        if isinstance(function, CompiledHostKernel):
             function = function.python
+        elif isinstance(function, HostImplementations):
+            function = function.reference
         parameters = _positional_parameters(function)
         return (
             parameters if parameters is not None else _pyccel_stub_parameters(function)
@@ -491,11 +697,11 @@ class Kernel:
         """Check that all implementations of the kernel take the same parameters.
 
         Compares the host parameter names with the parsed ``__global__``
-        signature, the numba and NumPy implementations of a
-        :class:`~cunumpy.kernels.HostImplementations` (nothing is compiled;
-        one that fails to import is skipped) and the fallback of a
-        :class:`~cunumpy.kernels.CompiledHostKernel`. A side without a
-        signature is skipped.
+        signature, the Python device kernels, the numba and NumPy
+        implementations of a :class:`~cunumpy.kernels.HostImplementations`
+        (nothing is compiled; one that fails to import is skipped) and the
+        fallback of a :class:`~cunumpy.kernels.CompiledHostKernel`. A side
+        without a signature is skipped.
 
         Raises
         ------
@@ -505,12 +711,24 @@ class Kernel:
         host = self.host_parameters()
         if host is None:
             return
-        if self._cuda_kernel is not None and self._cuda_kernel.signature is not None:
+        cuda = None
+        if isinstance(self._cuda_kernel, CudaKernelTemplate):
+            cuda = list(self._cuda_kernel.parameter_names)
+        elif self._cuda_kernel is not None and self._cuda_kernel.signature is not None:
             cuda = [param.name for param in self._cuda_kernel.signature]
-            if host != cuda:
+        if cuda is not None and host != cuda:
+            raise ValueError(
+                f"kernel {self._name!r}: the host kernel takes "
+                f"({', '.join(host)}), the CUDA kernel ({', '.join(cuda)})",
+            )
+        for key, kernel in self._device_kernels.items():
+            if key == "cuda_c" or not kernel.available():
+                continue
+            parameters = kernel.parameters()
+            if parameters is not None and parameters != host:
                 raise ValueError(
                     f"kernel {self._name!r}: the host kernel takes "
-                    f"({', '.join(host)}), the CUDA kernel ({', '.join(cuda)})",
+                    f"({', '.join(host)}), the {key} kernel ({', '.join(parameters)})",
                 )
         function = self._host_kernel.kernel
         others: dict[str, Any] = {}
@@ -533,37 +751,58 @@ class Kernel:
 
     @property
     def implementations(self) -> tuple[str, ...]:  # numpydoc ignore=RT01
-        """The names of the implementations, e.g. ``("pyccel", "python", "cuda")``.
+        """The names of the implementations, e.g. ``("pyccel", "python", "cuda_c")``.
 
-        A host kernel that is not a :class:`~cunumpy.kernels.HostImplementations`
+        The host ones first, then the device ones (``"cuda_c"``,
+        ``"cupy_jit"``, ``"numba_cuda"``), whether they load or not. A host
+        kernel that is not a :class:`~cunumpy.kernels.HostImplementations`
         counts as ``"host"``.
         """
         function = self._host_kernel.kernel
         host = (
             function.names if isinstance(function, HostImplementations) else ("host",)
         )
-        return (*host, "cuda") if self._cuda_kernel is not None else host
+        return (*host, *self._device_kernels)
 
-    def _device_kernel(self) -> PyccelKernel | CudaKernel:
+    def _device_kernel(self) -> PyccelKernel | DeviceKernel:
         """Resolve the device selection, honoring fallback only in automatic mode."""
-        if self._cuda_kernel is not None:
-            return self._cuda_kernel
-        if get_device_kernel_implementation() == "cuda":
+        setting = get_device_kernel_implementation()
+        if setting not in (None, "cuda"):
+            kernel = self._device_kernels.get(setting)
+            if kernel is None:
+                raise LookupError(
+                    f"kernel {self._name!r} has no {setting!r} implementation "
+                    "(explicitly selected device implementation)",
+                )
+            if isinstance(kernel, PythonDeviceKernel) and not kernel.available():
+                raise LookupError(
+                    f"the {setting!r} implementation of kernel {self._name!r} "
+                    f"cannot be loaded{_load_error(kernel)}",
+                ) from kernel.error
+            return kernel
+        for key, kernel in self._device_kernels.items():
+            if key == "cuda_c" or kernel.available():
+                return kernel
+        failed = "".join(
+            f"; {key} cannot be loaded{_load_error(kernel)}"
+            for key, kernel in self._device_kernels.items()
+        )
+        if setting == "cuda":
             raise LookupError(
                 f"kernel {self._name!r} has no 'cuda' implementation "
-                "(explicitly selected device implementation)",
+                f"(explicitly selected device implementation){failed}",
             )
         if self._missing_cuda == "raise":
             expected = (
                 "" if self._cuda_path is None else f" (expected {self._cuda_path})"
             )
             raise NotImplementedError(
-                f"No CUDA version of kernel {self._name!r}{expected}.",
+                f"No CUDA version of kernel {self._name!r}{expected}{failed}.",
             )
         if not self._warned:
             warnings.warn(
-                f"No CUDA version of kernel {self._name!r}: calling the host kernel, "
-                "which copies its arrays to the host and back at every call.",
+                f"No CUDA version of kernel {self._name!r}{failed}: calling the host "
+                "kernel, which copies its arrays to the host and back at every call.",
                 RuntimeWarning,
                 stacklevel=3,
             )
@@ -584,12 +823,14 @@ class Kernel:
             For host arguments the implementation chosen by
             :func:`~cunumpy.kernels.set_host_kernel_implementation` or the
             default (loaded now), or ``"host"`` for a plain host kernel. For
-            device arguments ``"cuda"``, or ``"host"`` for the fallback.
+            device arguments ``"cuda_c"``, ``"cupy_jit"`` or ``"numba_cuda"``,
+            or ``"host"`` for the fallback.
 
         Raises
         ------
         LookupError
-            With `device`, if CUDA is explicitly selected but missing.
+            With `device`, if a device implementation is explicitly selected
+            but missing.
         NotImplementedError
             With `device`, if there is no CUDA kernel and
             ``missing_cuda="raise"``.
@@ -600,27 +841,32 @@ class Kernel:
         'host'
         """
         if device:
-            return "cuda" if self._device_kernel() is self._cuda_kernel else "host"
+            kernel = self._device_kernel()
+            if kernel is self._host_kernel:
+                return "host"
+            return next(k for k, v in self._device_kernels.items() if v is kernel)
         function = self._host_kernel.kernel
         return (
             function.selected() if isinstance(function, HostImplementations) else "host"
         )
 
-    def get_kernel(self) -> PyccelKernel | CudaKernel:
+    def get_kernel(self) -> PyccelKernel | DeviceKernel:
         """Return the kernel for the active backend.
 
         Call this once at setup to fail early if a CUDA kernel is missing.
 
         Returns
         -------
-        PyccelKernel or CudaKernel
-            The host kernel on the NumPy backend; on the CuPy backend the CUDA
-            kernel, or the host kernel with ``missing_cuda="fallback"``.
+        PyccelKernel, CudaKernel, CupyJitKernel or NumbaCudaKernel
+            The host kernel on the NumPy backend; on the CuPy backend the
+            selected device kernel, or the host kernel with
+            ``missing_cuda="fallback"``.
 
         Raises
         ------
         LookupError
-            On the CuPy backend, if CUDA is explicitly selected but missing.
+            On the CuPy backend, if a device implementation is explicitly
+            selected but missing.
         NotImplementedError
             On the CuPy backend, if there is no CUDA kernel and
             ``missing_cuda="raise"``.
@@ -637,9 +883,9 @@ class Kernel:
         up for many small calls, e.g. one per patch and step. Resolve once, with
         arguments like those of the calls, and call the result in the loop. For
         host arguments the result is the plain host function (e.g. the
-        Pyccel-compiled one); for device arguments the
-        :class:`~cunumpy.kernels.CudaKernel`, which takes the launch keywords
-        (see also :meth:`CudaKernel.bind <cunumpy.kernels.CudaKernel.bind>`).
+        Pyccel-compiled one); for device arguments the selected device kernel
+        (e.g. the :class:`~cunumpy.kernels.CudaKernel`), which takes the launch
+        keywords (see also :meth:`CudaKernel.bind <cunumpy.kernels.CudaKernel.bind>`).
         The result skips the ``cunumpy.kernel.<name>`` profiling region and the
         transfer counters. Resolve again after changing the backend, the host or
         device implementation, or the kind of arguments.
@@ -684,18 +930,44 @@ class Kernel:
             return kernel.resolve(*args)
         return kernel
 
+    def compile_host(self) -> dict[str, BaseException | None]:
+        """Compile the host kernels now: every compiled version, not only the selected one.
+
+        The C++, C, Fortran and Pyccel versions the kernel has are built (or loaded from
+        their caches); NumPy, numba and Python versions need no build. A
+        failure is returned, not raised, and the kernel still falls back at a
+        call as before.
+
+        Returns
+        -------
+        dict of str to Exception or None
+            By implementation name (``"cpp"``, ``"c"``, ``"fortran"``,
+            ``"pyccel"``), None if it was built, else the error; empty if the kernel has nothing to
+            compile.
+        """
+        host = self._host_kernel.kernel
+        if isinstance(host, HostImplementations):
+            return host.compile()
+        if isinstance(host, CompiledHostKernel):
+            host.build()
+            return {"pyccel": host.error}
+        return {}
+
     def compile(self) -> bool:
-        """Compile the CUDA kernel now, if there is one.
+        """Compile the device kernels now, if there are any.
+
+        The CUDA C kernel is compiled; the Python ones are loaded and wrapped
+        in their JIT, which compiles them at their first launch with each set
+        of argument types.
 
         Returns
         -------
         bool
-            Whether there is a CUDA kernel (and it was compiled).
+            Whether there is a device kernel (and all were compiled).
         """
-        if self._cuda_kernel is None:
-            return False
-        self._cuda_kernel.compile()
-        return True
+        for kernel in self._device_kernels.values():
+            kernel.compile()
+        return bool(self._device_kernels)
 
     def __call__(
         self,
@@ -736,7 +1008,7 @@ class Kernel:
                 on_device = get_backend() == "cupy"
                 kernel = self.get_kernel()
             if kernel is self._host_kernel:
-                if _COUNTERS and self._cuda_kernel is None and on_device:
+                if _COUNTERS and on_device:
                     _record(
                         "fallback",
                         f"Kernel {self._name!r} has no CUDA kernel: host kernel "
@@ -766,8 +1038,9 @@ class Kernel:
             )
 
     def __repr__(self) -> str:
+        device = ", ".join(self._device_kernels) or "none"
         return (
-            f"Kernel(name={self._name!r}, cuda={self._cuda_kernel is not None}, "
+            f"Kernel(name={self._name!r}, device=({device}), "
             f"missing_cuda={self._missing_cuda!r})"
         )
 
@@ -803,6 +1076,8 @@ class KernelCatalog(Mapping):
         *,
         host_suffix: str = "_kernels",
         cuda_suffix: str = "_cuda.cu",
+        cupy_jit_suffix: str = "_cupy_jit",
+        numba_cuda_suffix: str = "_numba_cuda",
         test_args_suffix: str | None = "_test_args",
         check_name_length: bool = True,
         missing_cuda: str = "raise",
@@ -831,7 +1106,9 @@ class KernelCatalog(Mapping):
         a kernel (see :meth:`Kernel.from_folder
         <cunumpy.kernels.Kernel.from_folder>`): the function ``<name>`` of that
         module is the host kernel, the ``__global__`` function ``<name>`` of
-        ``<name><cuda_suffix>``, if present, the CUDA kernel. Other
+        ``<name><cuda_suffix>``, if present, the CUDA C kernel, and the
+        function ``<name>`` of ``<name><cupy_jit_suffix>.py`` and
+        ``<name><numba_cuda_suffix>.py`` the Python device kernels. Other
         ``__global__`` functions are ignored; load them with
         :meth:`CudaKernel.all_from_file <cunumpy.kernels.CudaKernel.all_from_file>`.
 
@@ -842,7 +1119,12 @@ class KernelCatalog(Mapping):
         host_suffix : str, optional
             Module name suffix of the host kernels.
         cuda_suffix : str, optional
-            File name suffix of the CUDA kernels.
+            File name suffix of the CUDA C kernels (with the default,
+            ``<name>_cuda_c.cu`` is found too).
+        cupy_jit_suffix : str, optional
+            Module name suffix of the ``cupyx.jit`` kernels.
+        numba_cuda_suffix : str, optional
+            Module name suffix of the numba-cuda kernels.
         test_args_suffix : str or None, optional
             Module name suffix of the test arguments: a module
             ``<name><test_args_suffix>.py`` in a kernel folder is recorded as
@@ -902,6 +1184,8 @@ class KernelCatalog(Mapping):
                 f"{package}.{name}",
                 host_suffix=host_suffix,
                 cuda_suffix=cuda_suffix,
+                cupy_jit_suffix=cupy_jit_suffix,
+                numba_cuda_suffix=numba_cuda_suffix,
                 test_args_suffix=test_args_suffix,
                 check_name_length=check_name_length,
                 missing_cuda=missing_cuda,
@@ -915,6 +1199,44 @@ class KernelCatalog(Mapping):
                 extra_implementations=_fallback_loader(host_fallback, name),
                 **cuda_options,
             )
+        return cls(kernels)
+
+    @classmethod
+    def from_kernel_folders(cls, package: str) -> KernelCatalog:
+        """Collect the kernels a package's kernel folders already built.
+
+        Imports every subpackage of `package` (``picnic.kernels`` for
+        ``picnic/kernels/<name>/__init__.py``) and takes the
+        :class:`~cunumpy.kernels.Kernel` objects defined there, as
+        :meth:`KernelPackage.from_folder <cunumpy.kernels.KernelPackage.from_folder>`
+        made them (``kernel = KERNEL_PACKAGE.from_folder(__name__)``), so they
+        keep their folder's options. Subpackages named ``tests`` are skipped.
+
+        Parameters
+        ----------
+        package : str
+            Dotted name of the package that holds the kernel folders.
+
+        Returns
+        -------
+        KernelCatalog
+            The kernels, by folder name (``<folder>.<attribute>`` for a folder
+            with several).
+        """
+        module = importlib.import_module(package)
+        kernels: dict[str, Kernel] = {}
+        for info in sorted(pkgutil.iter_modules(module.__path__), key=lambda i: i.name):
+            if not info.ispkg or info.name == "tests":
+                continue
+            folder = importlib.import_module(f"{package}.{info.name}")
+            found = [
+                (attribute, value)
+                for attribute, value in vars(folder).items()
+                if isinstance(value, Kernel)
+            ]
+            for attribute, value in found:
+                name = info.name if len(found) == 1 else f"{info.name}.{attribute}"
+                kernels[name] = value
         return cls(kernels)
 
     def register(self, kernel: Kernel, name: str | None = None) -> Kernel:
@@ -971,12 +1293,12 @@ class KernelCatalog(Mapping):
 
     @property
     def with_cuda(self) -> list[str]:
-        """The names of the kernels with a CUDA kernel."""
+        """The names of the kernels with a device kernel (CUDA C or Python)."""
         return [name for name, kernel in self._kernels.items() if kernel.has_cuda]
 
     @property
     def without_cuda(self) -> list[str]:
-        """The names of the kernels without a CUDA kernel, i.e. still to port."""
+        """The names of the kernels without a device kernel, i.e. still to port."""
         return [name for name, kernel in self._kernels.items() if not kernel.has_cuda]
 
     def parity_cases(self) -> list[tuple[str, Kernel]]:
@@ -1023,7 +1345,7 @@ class KernelCatalog(Mapping):
 
     @sp.profile("cunumpy.KernelCatalog.compile_all", tags=_PROFILE_TAGS)
     def compile_all(self, jobs: int | None = 1) -> list[str]:
-        """Compile all CUDA kernels now, e.g. at setup instead of in the first step.
+        """Compile all device kernels now, e.g. at setup instead of in the first step.
 
         CuPy caches compilations on disk, so later runs mostly load them. All
         kernels are compiled even if one fails; the first error is raised
@@ -1054,6 +1376,59 @@ class KernelCatalog(Mapping):
             },
             jobs,
         )
+
+    def compile_host(
+        self,
+        jobs: int | None = 1,
+        *,
+        on_result: Callable[[str, dict[str, BaseException | None]], None] | None = None,
+    ) -> dict[str, dict[str, BaseException | None]]:
+        """Compile the host kernels of the catalog now (see :meth:`Kernel.compile_host`).
+
+        Every kernel is compiled even if others fail. The builds run in
+        subprocesses (``pyccel compile``, the C compiler), so `jobs` threads
+        compile `jobs` kernels at a time.
+
+        Parameters
+        ----------
+        jobs : int or None, optional
+            Number of kernels compiled at a time; None uses the number of CPUs.
+        on_result : callable, optional
+            Called with the kernel name and its result as each kernel finishes
+            (in the calling thread), e.g. to report progress.
+
+        Returns
+        -------
+        dict
+            For each kernel name, the result of :meth:`Kernel.compile_host`.
+
+        Raises
+        ------
+        ValueError
+            If `jobs` is not positive.
+        """
+        if jobs is None:
+            jobs = os.cpu_count() or 1
+        if jobs < 1:
+            raise ValueError(f"jobs must be positive or None, got {jobs}")
+        results: dict[str, dict[str, BaseException | None]] = {}
+        if jobs == 1 or len(self._kernels) <= 1:
+            for name, kernel in self._kernels.items():
+                results[name] = kernel.compile_host()
+                if on_result is not None:
+                    on_result(name, results[name])
+            return results
+        with ThreadPoolExecutor(max_workers=min(jobs, len(self._kernels))) as pool:
+            futures = {
+                pool.submit(kernel.compile_host): name
+                for name, kernel in self._kernels.items()
+            }
+            for future in as_completed(futures):
+                name = futures[future]
+                results[name] = future.result()
+                if on_result is not None:
+                    on_result(name, results[name])
+        return {name: results[name] for name in self._kernels}
 
     def __getitem__(self, name: str) -> Kernel:
         return self._kernels[name]

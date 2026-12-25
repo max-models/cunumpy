@@ -33,6 +33,10 @@ through the NumPy compatibility module. After `xp.set_backend("cupy")`, it is
 resolved through the CuPy compatibility module. You still write `import
 cunumpy as xp` and call `xp.asarray(...)`; CuNumpy chooses the module.
 
+With NumPy 2 the creation functions (`xp.zeros`, `xp.empty`, `xp.arange`, ...) of the NumPy
+backend are NumPy's own, which take the `device` argument themselves and skip the cost of a
+wrapper. Pass `dtype` by keyword (`xp.zeros(4, dtype=float)`): only NumPy takes it by position.
+
 ## Why add this layer?
 
 Without a compatibility layer, a program that switches between NumPy and

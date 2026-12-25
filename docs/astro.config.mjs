@@ -1,7 +1,7 @@
 // @ts-check
-// The shared max-models docs setup (@max-models/starlight-theme): served at
+// The shared max-models docs setup (@max-models/maxpages): served at
 // https://max-models.github.io/cunumpy/, with math, the API reference and a link check.
-import { defineDocs, pydocsSidebarGroup } from '@max-models/starlight-theme';
+import { defineDocs, pydocsSidebarGroup } from '@max-models/maxpages';
 
 const page = (/** @type {string} */ slug) => ({ slug });
 
@@ -26,6 +26,7 @@ export default defineDocs({
 		{ label: 'Guides', link: '/guides/backends/' },
 		{ label: 'Kernels', link: '/kernels/overview/' },
 		{ label: 'Examples', link: '/examples/' },
+		{ label: 'Profiling', link: '/profiling/' },
 		{ label: 'API', link: '/reference/', section: '/api/' },
 	],
 	sidebar: [
@@ -44,6 +45,7 @@ export default defineDocs({
 				'guides/particle-codes',
 				'guides/solvers',
 				'guides/profiling',
+				'guides/threads',
 				'guides/array-api-compat',
 			].map(page),
 		},
@@ -52,10 +54,14 @@ export default defineDocs({
 			items: [
 				'kernels/overview',
 				'kernels/pyccel-kernel',
+				'kernels/c-kernel',
+				'kernels/fortran-kernel',
 				'kernels/cuda-kernel',
 				'kernels/cuda-headers',
+				'kernels/python-kernels',
 				'kernels/metal-kernel',
 				'kernels/dispatch',
+				'kernels/blocks',
 				'kernels/arguments',
 				'kernels/accumulation',
 				'kernels/debugging',
@@ -63,6 +69,11 @@ export default defineDocs({
 			].map(page),
 		},
 		{ label: 'Examples', items: [{ label: 'Overview', slug: 'examples' }, ...['examples/portable-script', 'examples/particle-pusher'].map(page)] },
+		{
+			label: 'Profiling',
+			// written by `make profiling` (scope-profiler site) from profiling/profiling.yaml
+			items: [{ autogenerate: { directory: 'profiling', collapsed: true } }],
+		},
 		{ label: 'More', items: ['best-practices', 'troubleshooting', 'pyodide', 'ai-assistants'].map(page) },
 		{
 			label: 'Development',

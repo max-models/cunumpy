@@ -97,11 +97,15 @@ catalog["push"](markers, dt, n_markers, n_threads=n_markers)
 ```
 
 For every subfolder `<name>` containing `<name>_kernels.py`, the function
-`<name>` in that module is the host kernel, and `<name>_cuda.cu` in the same
-folder, if present, provides the CUDA kernel `__global__ void <name>(...)`.
-Other `__global__` functions in that file are ignored by the catalog (load them
-with `CudaKernel.all_from_file`). The suffixes are configurable with
-`host_suffix` and `cuda_suffix`.
+`<name>` in that module is the host kernel, and `<name>_cuda.cu` (or
+`<name>_cuda_c.cu`) in the same folder, if present, provides the CUDA C kernel
+`__global__ void <name>(...)`. Other `__global__` functions in that file are
+ignored by the catalog (load them with `CudaKernel.all_from_file`). CUDA
+kernels written in Python, the function `<name>` of `<name>_cupy_jit.py`
+(`cupyx.jit`) or `<name>_numba_cuda.py` (numba-cuda), are device
+implementations too, see [CUDA kernels in Python](/cunumpy/kernels/python-kernels/).
+The suffixes are configurable with `host_suffix`, `cuda_suffix`,
+`cupy_jit_suffix` and `numba_cuda_suffix`.
 
 Options:
 
@@ -170,8 +174,9 @@ kernel instead of in mappings keyed by name.
 ### Several host implementations
 
 Every file of the folder is one implementation; only the host side has a
-choice. A call with host arrays runs the first available of `"pyccel"`,
-`"numba"` and `"numpy"` (an implementation is unavailable if it fails to
+choice. A call with host arrays runs the first available of `"cpp"`, `"c"`
+(see [C and C++ host kernels](/cunumpy/kernels/c-kernel/)), `"fortran"`
+([Fortran host kernels](/cunumpy/kernels/fortran-kernel/)), `"pyccel"`, `"numba"` and `"numpy"` (an implementation is unavailable if it fails to
 compile or import), and the uncompiled `"python"` version, with a warning, if
 none is. Device arrays run the CUDA kernel. To choose, use the same pattern as
 for the array backend:
@@ -186,14 +191,34 @@ xp.kernels.set_host_kernel_implementation(None)  # back to the default
 or `CUNUMPY_HOST_KERNEL_IMPLEMENTATION=numpy` for a whole run (read at import, like
 `CUNUMPY_BACKEND`). A chosen implementation that a kernel does not have, or
 cannot load, raises `LookupError` instead of running another one: a benchmark
-of numba never silently measures NumPy. `kernel.implementations` lists the
+of numba never silently measures NumPy.
+
+The setting reaches every kernel, from every package. To reach only one
+package's kernels, pass its top-level name: a test that compares a package's
+NumPy and Pyccel versions still steps the packages it depends on, and those may
+have no NumPy version at all:
+
+```python
+with xp.kernels.use_host_kernel_implementation("numpy", package="fluidplasma"):
+    model.step()  # fluidplasma's kernels run their NumPy versions, patchwork's its own
+```
+
+A package's setting beats the global one; `get_host_kernel_implementation()`
+returns the global one and `get_host_kernel_implementation("<package>")` the
+package's, or None. `kernel.implementations` lists the
 implementations, `kernel.selected()` names the one a call with host arrays runs
 now (`kernel.selected(device=True)` for device arrays), and
 `kernel.host_kernel.kernel.errors` holds why an implementation failed to load.
 
 ### Device implementation selection
 
-Currently CUDA is the only device implementation. To require it explicitly:
+A kernel can have three device implementations, tried in this order
+(`xp.kernels.DEVICE_KERNEL_ORDER`): `"cuda_c"` (a `CudaKernel`), `"cupy_jit"`
+and `"numba_cuda"` (CUDA kernels in Python, see [CUDA kernels in
+Python](/cunumpy/kernels/python-kernels/)). A call with device arrays runs the
+first one that loads. `"cuda"` requires any of them (no host fallback), and
+`"cuda_c"`, `"cupy_jit"` or `"numba_cuda"` select exactly one, e.g. to compare a
+Python port with the C one:
 
 ```python
 xp.kernels.set_device_kernel_implementation("cuda")
@@ -207,9 +232,9 @@ xp.kernels.set_device_kernel_implementation(None)  # restore automatic selection
 value is case-insensitive and stripped of whitespace; an unsupported value makes
 the import fail). The setter raises `ValueError` for unsupported values and
 keeps the previous setting. The getter reports the requested setting, so it
-returns `None` in automatic mode even when calls use CUDA. An explicit CUDA choice raises
-`LookupError` for a missing device implementation, including kernels configured
-with `missing_cuda="fallback"`. The default (`None`, or an unset/empty environment
+returns `None` in automatic mode even when calls use CUDA. An explicit choice raises
+`LookupError` for a missing (or not loadable) device implementation, including
+kernels configured with `missing_cuda="fallback"`. The default (`None`, or an unset/empty environment
 variable) preserves that fallback policy. This setting controls the device
 dispatch of `Kernel` and `KernelCatalog` only: the array backend and host
 implementation are selected independently, and direct `CudaKernel` (or CuPy
@@ -253,38 +278,118 @@ host implementations" above); `catalog["push"].host_kernel.kernel.available("pyc
 reports whether the compiled version builds, and `catalog["push"].selected()`
 which version runs. To test the path of a machine without Pyccel, run the code
 inside `with xp.kernels.use_host_kernel_implementation("numpy"):` (or set
-`CUNUMPY_HOST_KERNEL_IMPLEMENTATION=numpy` for a whole run).
+`CUNUMPY_HOST_KERNEL_IMPLEMENTATION=numpy` for a whole run); give `package=` to
+keep it to the package under test.
 
 `epyccel` compiles again on every call, in every process. `PyccelCache(name)`
 compiles a module once with the `pyccel compile` command and keeps the build
-on disk, keyed on the module source, the OpenMP setting, the Pyccel, NumPy and
+on disk, keyed on the module source, the OpenMP setting, the compiler flags, the Pyccel, NumPy and
 Python versions and the platform, so only the first run after an edit compiles:
 
 - builds go to `~/.cache/<name>/kernels`, or the directory in
   `<NAME>_KERNEL_CACHE`; if that is not writable, to `<tmp>/<name>-kernels`;
 - modules are built with OpenMP; `<NAME>_OPENMP=0` builds them serial, except
   modules that call the OpenMP runtime;
+- `<NAME>_FLAGS` passes extra C compiler flags, such as `-march=native` (none by
+  default: such a build may not run on another CPU); they are part of the key;
+- a module adds its own flags with a source line `# cunumpy: flags <flags>`, for
+  example `# cunumpy: flags -ffast-math` in a kernel whose `exp` should vectorise;
+  they come before those of `<NAME>_FLAGS` and are part of the key with the source;
 - builds are published with an atomic rename, so MPI ranks compiling the same
   module on a cold cache never load a partial build;
 - a new build is imported once in a subprocess before it is published; if that
   import fails or crashes the interpreter (an extension linked to `libpython` in
   a Python that has it built in), `compile` raises instead and nothing is
   stored, so the process that uses the cache does not crash;
-- the key covers the module's own source only: after editing a module the
-  kernel imports, edit the kernel or clear the cache.
+- the key covers the sources of the modules the kernel imports too (below), so
+  editing one of them rebuilds the kernel.
 
 `<NAME>` is the name in upper case with `-` and `.` replaced by `_` (pass
-`env_prefix=` to choose it). To build every kernel before a run, for example
-before starting MPI ranks, load the compiled version of each:
+`env_prefix=` to choose it).
+
+#### Pyccel's options
+
+Every option of `pyccel compile` can be given, as on its command line:
+
+| from | for | example |
+|---|---|---|
+| `PyccelCache(..., pyccel_args=[...])`, `KernelPackage(..., pyccel_args=...)` | what a package's kernels need | `["--libs", "m"]` |
+| `CUNUMPY_PYCCEL_ARGS` | every package | `--compiler-config ~/pyccel/icx.json` |
+| `<NAME>_PYCCEL_ARGS` | one package | `--compiler-family LLVM --debug` |
+
+A later source wins for single-valued options (`--language`, the compiler,
+`--debug`); `--include`, `--libdir` and `--libs` accumulate, and `--flags` and
+`--wrapper-flags` are joined (`<NAME>_FLAGS` is appended to `--flags`). Within
+one source `--compiler-family` and `--compiler-config` exclude each other; a later
+source's choice replaces the earlier one. `--openmp` turns OpenMP on even with
+`<NAME>_OPENMP=0`.
+
+The options that change a build are part of the key: the language, the compiler
+family, the contents of the JSON configuration, the compiler and the first line
+of its `--version` (the configuration's `exec`, or the family's from `pyccel
+config export`; `mpi_exec` with `--mpi`), `--flags`, `--wrapper-flags`, the debug
+setting (`--debug`, `--no-debug` or `PYCCEL_DEBUG_MODE`), `--include`,
+`--libdir`, `--libs`, `--mpi` and OpenMP. A build with another compiler, or after
+a compiler upgrade, is therefore a new build. The output options (`-v`,
+`--developer-mode`, `--conda-warnings`, `--time-execution`) reach Pyccel but not
+the key. The headers in an `--include` directory are not keyed: clear
+`<NAME>_KERNEL_CACHE` after editing one.
+
+Options that give no importable extension are refused with the reason: `-x`,
+`-e`, `-t` (they stop before the build), `--output` (the cache sets it),
+`--export-compiler-config` and `--language python`. An unknown option, both a
+family and a configuration in one source, or a missing configuration file raise
+`ValueError` naming the variable. `cache.options()` returns the parsed
+`xp.kernels.PyccelOptions`, and `cunumpy compile --list` prints each package's
+command and compiler.
+
+For a compiler configuration or a family other than GNU, Pyccel builds its STC
+library with `meson` and `ninja` (`uv add meson ninja`) unless it finds one
+under `~/.pyccel/<family>/STC`. To build every kernel before a run, for example
+before starting MPI ranks, compile the catalog's host kernels:
 
 ```python
-for name in catalog:
-    catalog[name].host_kernel.kernel.get("pyccel")
+results = catalog.compile_host(jobs=8)  # {"push": {"c": None, "pyccel": None}, ...}
 ```
+
+`Kernel.compile_host()` builds every compiled version a kernel has (C++, C, Fortran
+and Pyccel; a kernel with a C or Fortran version runs its Pyccel one for strided arrays, so both
+are built), not only the one a call would select; it returns the error of each
+version that fails instead of raising. From the shell, `cunumpy compile` does
+this for every installed package (see "Compiling every package ahead of the
+first call" below).
 
 Packages that compile their kernels at install time with the `pyccel` command
 do not need `compile_host`: the compiled modules are imported like the Python
 ones.
+
+### Code shared between kernels
+
+A Pyccel kernel can import functions from other modules, also from other
+packages, and the cache builds them with it:
+
+```python
+# other_pkg/kernels/boris_pyccel.py
+from pyccel.decorators import inline
+
+
+@inline
+def boris_rotate(vx: float, vy: float, vz: float, tx: float, ty: float, tz: float): ...
+
+
+# my_sim/kernels/push/push_pyccel.py
+from other_pkg.kernels.boris_pyccel import boris_rotate
+```
+
+`PyccelCache.dependencies(module)` lists them: every `from <module> import ...`
+(also relative) of a module with a Python source outside the standard library,
+NumPy and Pyccel, and their own imports in turn. They are copied into the
+staging folder under flat names (`other_pkg__kernels__boris_pyccel`, with the
+imports rewritten) and built before the kernel, into the same output folder.
+Pyccel links their code into the kernel's extension, which is the only file
+kept, and inlines their `@inline` functions, which it does only from a
+top-level module. A cycle of imports is an `ImportError`. In Python (the
+`"python"` implementation) the imports work as written.
 
 ### One set of options per package
 
@@ -322,6 +427,48 @@ kernel = KERNEL_PACKAGE.from_folder(
     __name__, include_dirs=xp.kernels.source_roots("my_sim", "other_pkg")
 )
 ```
+
+### Compiling every package ahead of the first call
+
+A package with kernel folders registers the package that holds them under the
+entry point group `cunumpy.kernels`, in its `pyproject.toml`:
+
+```toml
+[project.entry-points."cunumpy.kernels"]
+my-sim = "my_sim.kernels"
+```
+
+`cunumpy compile` then builds the host kernels of every registered package that
+is installed, one line per kernel, so that no test or run compiles them at its
+first call (e.g. once on a new machine, or after an upgrade of Pyccel or NumPy):
+
+```console
+$ cunumpy compile --list
+my-sim (my_sim.kernels): 12 kernels, 12 with compiled host versions, 9 with CUDA
+$ cunumpy compile              # every registered package; or: cunumpy compile my-sim
+ok     my-sim.push: c, pyccel
+FAILED my-sim.sort: pyccel: RuntimeError: pyccel compile failed ...
+ok     my-sim.plain: nothing to compile
+my-sim: 12 kernels in 41.3 s
+```
+
+- `KernelCatalog.from_kernel_folders("my_sim.kernels")` collects the kernels:
+  the `Kernel` defined in each folder's `__init__.py`, with that folder's
+  options; a `tests` subpackage is skipped.
+- The builds go to the package's caches (`~/.cache/<name>/kernels`), keyed as
+  above: `<NAME>_FLAGS`, `<NAME>_C_FLAGS` and `<NAME>_OPENMP` apply as at a
+  call, so set them the same way for the compile and for the runs. A second
+  `cunumpy compile` loads every build from the cache.
+- `--jobs N` compiles N kernels at a time (default: the number of CPUs);
+  `--cuda` also compiles the CUDA kernels (`compile_all()`, needs CuPy and a
+  GPU). Metal kernels build at run time on macOS and are not compiled.
+- The exit status is 1 if a kernel failed to compile or a package did not
+  import (the others are still compiled), 2 for an unknown package name or
+  `--cuda` without a GPU. A package's own command can reuse the arguments with
+  `xp.kernels.add_compile_arguments(parser)` and run them with
+  `xp.kernels.run_compile(args)`.
+- A newly added entry point is seen after the package is installed again
+  (`uv sync`): entry points are package metadata.
 
 ## Choosing the kernel by where the arrays are
 

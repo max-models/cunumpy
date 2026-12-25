@@ -13,9 +13,14 @@ Xcode project is needed. It is the Mac counterpart of
   its arguments to MLX arrays and the results back into your output arrays;
 * it is **float32 only**, because the Apple GPU has no float64.
 
-Install it with `pip install 'cunumpy[metal]'` (MLX is installed on arm64 Macs
+Install it with `uv add 'cunumpy[metal]'` (MLX is installed on arm64 Macs
 only). `xp.kernels.metal_available()` is `True` when MLX is installed and a Metal
 GPU is present.
+
+A `Kernel` never dispatches to a Metal version by itself. A package that has
+Metal versions chooses them where `xp.kernels.metal_in_use()` is true, which
+`xp.kernels.use_metal()` turns on for the whole process (it raises without a
+Metal GPU), so one switch serves every package of a program.
 
 ## A first kernel
 

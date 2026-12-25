@@ -312,3 +312,51 @@ def test_sort_by_key_gathers_strided_views_other_axes_and_empty_arrays():
     )
     assert empty_order.shape == (0,)
     assert empty.shape == (3, 0)
+
+
+def test_the_radix_argsort_kernel_matches_and_has_a_numpy_fallback():
+    from cunumpy._kernels_src.radix_argsort import kernel
+
+    rng = np.random.default_rng(11)
+    keys = rng.integers(-(2**34), 2**34, 50_000, dtype=np.int64)
+    expected = np.argsort(keys, kind="stable")
+    for implementation in ("cpp", "numpy"):
+        if not kernel.host_kernel.kernel.available(implementation):
+            continue
+        order = np.empty(keys.size, dtype=np.int64)
+        with xp.kernels.use_host_kernel_implementation(implementation):
+            kernel(keys, order)
+        np.testing.assert_array_equal(order, expected)
+
+
+def test_sort_by_key_accepts_fortran_ordered_and_read_only_inputs():
+    rng = np.random.default_rng(12)
+    n = 50
+    keys = rng.integers(-10, 10, n)
+    # a 2-D component-major column with true Fortran order (not C-contiguous)
+    rows = np.asfortranarray(rng.random((3, n)))
+    assert not rows.flags.c_contiguous and rows.flags.f_contiguous
+    keys.setflags(write=False)
+    rows.setflags(write=False)
+    sorted_keys, order, sorted_rows = xp.algorithms.sort_by_key(keys, rows, axis=-1)
+    assert not keys.flags.writeable and not rows.flags.writeable
+    assert not rows.flags.c_contiguous and rows.flags.f_contiguous
+    expected = np.argsort(np.asarray(keys), kind="stable")
+    np.testing.assert_array_equal(order, expected)
+    np.testing.assert_array_equal(sorted_keys, keys[expected])
+    np.testing.assert_array_equal(sorted_rows, rows[:, expected])
+    # a read-only plain 2-D array on axis 0 too
+    values = rng.random((n, 2))
+    values.setflags(write=False)
+    _, order0, sorted_values = xp.algorithms.sort_by_key(keys, values, axis=0)
+    expected0 = np.argsort(keys, kind="stable")
+    np.testing.assert_array_equal(order0, expected0)
+    np.testing.assert_array_equal(sorted_values, values[expected0])
+
+
+def test_the_default_radix_argsort_is_the_compiled_one():
+    from cunumpy._kernels_src.radix_argsort import kernel
+
+    if emulation_compiler() is None:
+        pytest.skip("no C++ compiler")
+    assert kernel.selected() == "cpp"

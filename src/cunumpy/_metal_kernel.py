@@ -51,6 +51,55 @@ def metal_available() -> bool:
     return True
 
 
+#: Whether the call sites that have a Metal path take it (:func:`use_metal`).
+_use_metal = False
+
+
+def use_metal(enabled: bool = True) -> None:
+    """Make the call sites that have a Metal version run it on float32 data.
+
+    Packages check :func:`metal_in_use` where they choose between a
+    :class:`~cunumpy.kernels.MetalKernel` and the host version of a kernel;
+    nothing is selected automatically otherwise.
+
+    Parameters
+    ----------
+    enabled : bool, optional
+        Turn the Metal versions on (default) or off.
+
+    Raises
+    ------
+    RuntimeError
+        If `enabled` and there is no MLX with a Metal GPU.
+
+    Examples
+    --------
+    >>> xp.kernels.use_metal()  # doctest: +SKIP
+    >>> xp.kernels.metal_in_use()  # doctest: +SKIP
+    True
+    """
+    global _use_metal
+    if enabled and not metal_available():
+        raise RuntimeError("use_metal needs MLX with a Metal GPU: cunumpy[metal]")
+    _use_metal = bool(enabled)
+
+
+def metal_in_use() -> bool:
+    """Return whether :func:`use_metal` turned the Metal versions on.
+
+    Returns
+    -------
+    bool
+        True after ``use_metal()``, False by default and after ``use_metal(False)``.
+
+    Examples
+    --------
+    >>> xp.kernels.metal_in_use()
+    False
+    """
+    return _use_metal
+
+
 class MetalKernel:
     """A Metal Shading Language kernel for the GPU of Apple silicon, run with MLX.
 

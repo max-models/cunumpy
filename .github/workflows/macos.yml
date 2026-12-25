@@ -24,14 +24,19 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Set up Python
+      # The runner's own Python, not a uv-managed standalone build: Pyccel's compiled
+      # extensions crash on import (segfault) with the standalone 3.10 on macOS arm64.
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: pyproject.toml
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
 
       # Pyccel is built from source here (no wheel for macOS arm64) and needs a
       # Fortran compiler, which the macOS runners do not have.
@@ -41,18 +46,26 @@ jobs:
           gfortran --version
 
       - name: Install project
-        run: |
-          pip install --upgrade pip
-          # devel branches of the max-models dependencies, except on runs that target main
-          if [ "${GITHUB_BASE_REF:-$GITHUB_REF_NAME}" != main ]; then python -m pip install -r requirements-devel.txt; fi
-          pip install ".[test-compiled,metal]"
+        # devel branches of the max-models dependencies from [tool.uv.sources], except on runs
+        # that target main
+        run: uv sync --extra test-compiled --extra metal
+        env:
+          UV_PYTHON_PREFERENCE: only-system
+          UV_NO_SOURCES: ${{ (github.base_ref || github.ref_name) == 'main' }}
 
       # Hosted macOS runners are virtual machines and usually have no Metal GPU,
       # in which case the MetalKernel launch tests are skipped. This step shows
       # which case this run is in.
       - name: Report Metal availability
         run: |
-          python -c "import platform, cunumpy as xp; print(platform.machine(), 'metal_available =', xp.kernels.metal_available())"
+          uv run python -c "import platform, cunumpy as xp; print(platform.machine(), 'metal_available =', xp.kernels.metal_available())"
+
+      - name: Check MLX interoperability
+        run: |
+          uv run python -c "import mlx.core as mx, numpy as np; from cunumpy.interop import mlx; a = mlx.to_mlx(np.ones(3), device=mx.cpu); assert a.dtype == mx.float64"
+          uv run pytest -q tests/unit/test_interop.py tests/unit/test_interop_frameworks.py tests/unit/test_interop_trees.py
 
       - name: Run tests
-        run: pytest . -rs
+        env:
+          CUNUMPY_REQUIRE_FORTRAN: "1"
+        run: uv run pytest . -rs

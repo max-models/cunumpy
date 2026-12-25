@@ -7,9 +7,101 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-11-16
+## [0.8.0] - 2026-12-25
 
 ### Added
+
+- Host `sort_by_key` sorts int64 keys with a compiled C++ stable radix argsort
+  (`cunumpy._kernels_src.radix_argsort`): two 16-bit passes pack the remaining high digit
+  and the index for spans up to 32 bits (one pass for 16-bit spans), the generic path
+  covers wider 64-bit spans, and the NumPy 16-bit LSD sort remains the fallback when no
+  C++ compiler is available.
+- `xp.rng.generator_state(rng)` and `xp.rng.set_generator_state(rng, state)` read and set the
+  state of a NumPy or CuPy generator, and `random_streams.state()` / `set_state()` that of the
+  process's streams, so that a run can be saved and go on with the same random numbers.
+- Fortran host kernels: a kernel folder may hold `<name>_f.f90`, a `bind(C)` subroutine with the
+  arguments of the C version (arrays with reversed axes). `CCache` compiles it with `FC` (default
+  `gfortran`) and `<PREFIX>_FORTRAN_FLAGS`, with OpenMP also on macOS; the implementation
+  `"fortran"` comes after `"cpp"` and `"c"` and before `"pyccel"`.
+- `Kernel.from_folder` takes `libraries` and `library_dirs`: the external libraries (BLAS, LAPACK)
+  a folder's C, C++ and Fortran kernels are linked with. They and the include directories are part
+  of the build key; a string instead of a list raises.
+- A kernel module names its own extra C compiler flags with a source line `# cunumpy: flags
+  <flags>` (e.g. `-ffast-math` for a vectorised `exp` in that kernel alone); they come
+  before those of `<PREFIX>_FLAGS` and are part of the build key.
+- `set_host_kernel_implementation`, `get_host_kernel_implementation` and
+  `use_host_kernel_implementation` take a `package` (the top-level name, e.g. `"carafe"`): the
+  setting then reaches only that package's kernels and beats the global one, so a test that
+  compares one package's NumPy and Pyccel versions still steps the packages it depends on,
+  which may have no NumPy version at all (`HostImplementations` takes the package it belongs
+  to, and `Kernel.from_folder` passes its own).
+- `cunumpy.threads.set_openmp_threads` and `openmp_threads`: set and read the threads of the
+  loaded OpenMP runtimes while running, so that an application runs its kernels on one thread
+  while its work is small. Starting a parallel region over all cores costs more than a short
+  loop: a 1D particle step of 330 markers took 1.18 ms on 20 threads and 0.26 ms on one, and 20
+  threads stayed slower up to 159 000 markers (Core Ultra 7 255HX).
+- Generic C and C++ host kernels take a Pyccel `TypeVar` constrained to element types
+  (`S = TypeVar("S", "float32", "float64")`), indexed with each array's rank (`x: "S[:]"`,
+  `field: "S[:,:]"`) or annotating a scalar: every parameter takes the same element type,
+  so a kernel with arrays of several ranks has one instance per element type, not one per
+  combination of rank-bound type variables.
+- C and C++ host kernels in float32 and generic over the element type. `CCache` takes
+  `float32` annotations, and Pyccel `TypeVar` annotations (`T = TypeVar("T", "float32[:]",
+  "float64[:]")`): one instance per element type, picked by the wrapper at each call from the
+  array's dtype. A C kernel defines `<name>_float32` and `<name>_float64`; a C++ kernel is a
+  function template, instantiated by deduction. `c_signature` and `instances_source` give the
+  instances and the generated C++.
+- `xp.kernels.CudaKernelTemplate`: a CUDA function template instantiated for the dtypes of its
+  arguments. A type parameter an array is declared with (`T*`, `const T*`, `Array2D<T>`) is
+  deduced at each call, so one kernel runs float32 and float64 arrays as `name<float>` and
+  `name<double>`, each a cached `CudaKernel`; other parameters come from `template_args` (by
+  name) or their C++ default. `Kernel.from_folder` creates one for a template `.cu` function
+  (`xp.cuda.cuda_kernel_from_file`), and the emulation runs it as any `CudaKernel`.
+- C++ host kernels: a kernel folder may hold `<name>_cpp.cpp`, the C version's function declared
+  `extern "C"` and compiled as C++17 with `CXX` (templates and the standard library inside).
+  `CCache` builds it with the same generated wrapper; the implementation `"cpp"` comes before
+  `"c"` and `"pyccel"`, and a failed build falls back to them.
+- `xp.memory.DeviceCopies`: device copies of host arrays that rarely change (lookup tables,
+  mesh geometry), or of nested tuples of them, made once and again only when the host object is
+  replaced. For kernels that read host-built data on the device.
+- `xp.get_array_module(*arrays)` takes several arrays: CuPy's module if any of them is a CuPy
+  array, as `cupy.get_array_module`.
+- `xp.algorithms.hilbert_encode(*cells, levels=...)`: Hilbert keys of integer cells in 2D and
+  3D (Skilling's construction, on NumPy or CuPy): consecutive keys are neighbouring cells,
+  and the cells of every quadtree or octree node are a contiguous range.
+- A kernel call whose NumPy arrays are not all C-contiguous (a column slice of marker
+  storage) runs the next host implementation, Pyccel where it builds, instead of the C
+  version, which takes C-contiguous arrays only and raised `TypeError`.
+- C host kernels: a kernel folder may hold `<name>_c.c` next to the Pyccel version (the same arguments; arrays as pointer and shape). `CCache` (in `KernelPackage.c_cache`) compiles it with a generated CPython wrapper and keeps the build; the implementation `"c"` comes before `"pyccel"`, and a failed build falls back to it. For loops the compiler must vectorise.
+- `cunumpy.threads`: `configure_threads` (every BLAS at one thread, a warning when the ranks of a node run more OpenMP threads than it has cores), `blas_threads`, `limit_blas_threads`, `restore_blas_threads`, `thread_report` and `python -m cunumpy.threads`; spinning BLAS threads slowed the OpenMP kernels run after a BLAS call. Needs `threadpoolctl>=3.7`.
+- `PyccelCache` takes extra C compiler flags from `<PREFIX>_FLAGS` (`flags_env`, `flags()`),
+  passed to `pyccel compile --flags` and part of the build key, e.g. `-march=native` for the
+  machine at hand. None by default.
+- CUDA kernels written in Python: `xp.kernels.CupyJitKernel` (`cupyx.jit`) and
+  `xp.kernels.NumbaCudaKernel` (numba-cuda), launched like a `CudaKernel` (`n_threads`, `grid`,
+  `block`, `shared_mem`, `stream`, launch size from the first array). Device arrays only (NumPy
+  arrays raise instead of being copied), `CudaArguments` flattened, the number of arguments
+  checked; numba-cuda launches on CuPy's current stream. A `Kernel` takes them as
+  `cupy_jit_kernel=` and `numba_cuda_kernel=`, and kernel folders as `<name>_cupy_jit.py` and
+  `<name>_numba_cuda.py` (imported at the first device call). On the device a call runs the first
+  of `"cuda_c"`, `"cupy_jit"`, `"numba_cuda"` that loads; `set_device_kernel_implementation`
+  takes these names (`DEVICE_IMPLEMENTATIONS`) besides `"cuda"` (any of them, no host fallback).
+  `assert_kernels_agree` compares every device implementation with the host kernel
+  (`implementations=` to choose). The fake CuPy emulates `cupyx.jit` on the CPU, and numba's
+  simulator (`NUMBA_ENABLE_CUDASIM=1`, `kernel_testing.numba_simulator_active()`) runs
+  numba-cuda kernels on fake CuPy arrays, so both kinds are tested without a GPU.
+- A CUDA C kernel in a kernel folder may also be named `<name>_cuda_c.cu`.
+- A docs page, "Shared kernel blocks": where blocks shared between the kernels of several
+  packages live, how each backend uses them, and the rules (no locals in `@inline` Pyccel
+  blocks under OpenMP, no `min`/`max`, `-0.0` for a zero term, tests of fused kernels against
+  the plain path; the hand-written versions of a block checked against its Pyccel source
+  run in Python).
+- Pyccel kernels can import functions from other modules, also of other packages
+  (`from other_pkg.kernels.boris_pyccel import boris_rotate`): `PyccelCache` builds those modules
+  with the kernel (copied under flat names, imports rewritten, so Pyccel also inlines their
+  `@inline` functions, which it does only from top-level modules), keeps only the kernel's
+  extension (it contains their code), and puts their sources into the build key, so editing one
+  rebuilds the kernel. `PyccelCache.dependencies(module)` lists them in build order.
 - Faster hot paths for particle codes: host segment sums with `np.add.reduceat` (sorted keys)
   and `np.bincount` (unsorted), up to 10x faster for three components; deterministic CUDA
   segment sums for sorted keys; `sort_by_key(..., out=...)`; `Kernel.resolve(*args)` and
@@ -29,6 +121,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cunumpy.interop.jax.enable_x64()`.
 
 ### Changed
+
+- On the NumPy backend `xp.zeros`, `empty`, `ones`, `full`, `arange`, `eye`, `linspace` and the
+  `*_like` functions are NumPy's own with NumPy 2, which takes `device=` itself: `xp.zeros(4)`
+  costs 95 ns instead of 260. NumPy's versions also accept a positional `dtype`, which CuPy's
+  wrappers refuse: keep writing `dtype=`. `xp.xp.xp` and `get_array_module` still give the
+  `array-api-compat` module.
+- Relative `include_dirs` of `Kernel.from_folder` are relative to the kernel folder, not to the
+  current directory.
+- `import cunumpy` puts every BLAS on one thread, unless the user sets that library's thread count
+  (`OPENBLAS_NUM_THREADS`, `GOTO_NUM_THREADS`, `MKL_NUM_THREADS`, `BLIS_NUM_THREADS`). Before it
+  loads NumPy it sets those variables to 1 and names them in `CUNUMPY_SET_BLAS_THREADS`; a BLAS
+  loaded before cunumpy is limited with threadpoolctl. Spinning BLAS threads slowed the OpenMP
+  kernels run next in every program that did not call `configure_threads` (tests, benchmarks,
+  patchwork used directly; a multigrid solve 10 to 66 times). `blas_threads(n)` loads SciPy's
+  linear algebra before raising the count, so SciPy's BLAS copy follows.
+- `CudaKernel.from_file(path)` without a name works with any file name: it takes the file name
+  minus `_cuda_c.cu`, `_cuda.cu` or `.cu` if the file defines that kernel, else the file's only
+  `__global__` function, and raises listing the kernels otherwise. `suffix=` (now None by default)
+  still requires that suffix and strips it.
+- The CUDA C implementation of a `Kernel` is called `"cuda_c"` in `Kernel.implementations` and
+  `Kernel.selected(device=True)` (was `"cuda"`); `"cuda"` remains the setting that requires any
+  device implementation. `Kernel.has_cuda`, `KernelCatalog.with_cuda` and `parity_cases` count
+  Python device kernels too, and the `repr` of a `Kernel` lists its device implementations.
+- `Kernel.from_folder` (and `KernelPackage.from_folder`, `KernelCatalog.from_package`) no longer
+  imports the host kernel module (`<name>_pyccel.py`) when it builds the kernel, only when its
+  `"python"` or `"pyccel"` implementation is first used. A host module that cannot be imported,
+  e.g. a Pyccel source that imports `pyccel.stdlib.internal.openmp` in a Python without Pyccel
+  (Pyodide), now leaves the kernel on its NumPy or numba version instead of failing the import of
+  the package. The parameter names and `outputs="annotations"` come from the new
+  `HostImplementations.reference`: the Python version, else the NumPy or numba one.
 - Interop conversions never change a dtype without being asked: float64 into JAX without
   `jax_enable_x64`, onto an Apple GPU in PyTorch (MPS) or into MLX for the GPU raises a
   `TypeError` with advice instead of becoming float32. MLX keeps float64 for
@@ -44,9 +166,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before, it passed `device` to `mlx.core.array`, which does not take it.
 
 ### Fixed
+
+- The fake CuPy has `ufunc.at` (`xp.add.at`, ...) for the ufuncs and dtypes CuPy supports; it raised
+  an `AttributeError` for all of them.
+- A C or C++ kernel named like a function of the C library (`gamma`) runs on Linux, not that
+  function in its place.
+- `outputs_from_annotations` counted parameters annotated `float32`, `float64`, `int32` or
+  `int64` (scalars) as outputs.
+- The signature of a function template with a defaulted parameter (`typename Compute =
+  double`) was read with the default as the parameter's name; trailing defaulted parameters
+  may now be left out of `template_args`.
 - The fake `cupy.random` no longer answers dunder names (`__file__`, ...) with a wrapped NumPy
   function, which broke module introspection: importing astropy after cunumpy failed under
   `CUNUMPY_FAKE_CUPY`.
+
+### Documentation
+
+- The threads guide and `cunumpy._openmp_env` say what the spinning OpenMP threads cost other thread
+  pools (threaded FFTs and BLAS between kernels), with spin counts from 3 x 10^5 to 10^7 measured on
+  a 513² solve. No smaller count is a middle way, so the default stays 10^7.
 
 ## [0.7.2] - 2026-10-27
 

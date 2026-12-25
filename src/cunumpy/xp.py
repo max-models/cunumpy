@@ -735,31 +735,34 @@ def to_cunumpy(array: Any) -> Any:
     return to_numpy(array)
 
 
-def get_array_module(array: Any) -> ModuleType:
-    """Return the ``array-api-compat`` module of `array`'s own backend.
+def get_array_module(*arrays: Any) -> ModuleType:
+    """Return the ``array-api-compat`` module of the arrays' own backend.
 
-    Dispatches on the array, not on the active backend, for functions that
+    Dispatches on the arrays, not on the active backend, for functions that
     must follow their input. Like ``cupy.get_array_module``, but it works
     without CuPy installed and returns ``array-api-compat`` modules, not raw
-    ``numpy``/``cupy``.
+    ``numpy``/``cupy``. With several arguments, CuPy if any of them is a CuPy
+    array; other values (scalars, ``None``) count as host values.
 
     Parameters
     ----------
-    array : object
-        A NumPy or CuPy array.
+    *arrays : object
+        NumPy or CuPy arrays, or other values.
 
     Returns
     -------
     module
-        ``array_api_compat.cupy`` for a CuPy array, ``array_api_compat.numpy``
-        otherwise.
+        ``array_api_compat.cupy`` if any argument is a CuPy array,
+        ``array_api_compat.numpy`` otherwise.
 
     Examples
     --------
     >>> xp.get_array_module(np.zeros(3)).__name__
     'array_api_compat.numpy'
+    >>> xp.get_array_module(np.zeros(3), 2.0, None).__name__
+    'array_api_compat.numpy'
     """
-    if get_array_backend(array) == "cupy":
+    if any(get_array_backend(array) == "cupy" for array in arrays):
         import array_api_compat.cupy as cp
 
         return cp

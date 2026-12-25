@@ -12,9 +12,15 @@ active backend is NumPy or CuPy (prefer :func:`get_backend` for the name).
 """
 
 # cunumpy/__init__.py
+# first: an OpenMP runtime reads how long its threads spin once, when it loads,
+# and a BLAS its threads (one, `_blas_env`)
+from cunumpy import _blas_env, _openmp_env  # noqa: F401
+
+# isort: split
 import re as _re
 from importlib.metadata import PackageNotFoundError, version
 
+import numpy as _numpy
 import scope_profiler as _sp
 
 from cunumpy import (
@@ -30,6 +36,7 @@ from cunumpy import (
     petsc,
     profiling,
     rng,
+    threads,
     xp,
 )
 from cunumpy._host import evaluate_on_host, host_call, setup_on_host
@@ -141,6 +148,7 @@ __all__ = [
     "set_backend",
     "setup_on_host",
     "synchronize",
+    "threads",
     "to_cunumpy",
     "to_cupy",
     "to_host_async",
@@ -164,6 +172,22 @@ def __getattr__(name: str):
 # public names of the active backend module are copied into this namespace, and
 # replaced whenever the backend changes. cunumpy's own names are never overwritten.
 _OWN_NAMES = frozenset(globals())
+# The creation functions of array-api-compat's NumPy module only add `device=`, at about
+# 200 ns per call. NumPy 2 takes `device=` itself ("cpu" or None, else ValueError), so
+# the namespace gets NumPy's own functions there.
+_CREATION_NAMES = (
+    "arange",
+    "empty",
+    "empty_like",
+    "eye",
+    "full",
+    "full_like",
+    "linspace",
+    "ones",
+    "ones_like",
+    "zeros",
+    "zeros_like",
+)
 _backend_names: dict[int, dict[str, object]] = {}  # id(module) -> names to copy
 _switches: dict[tuple[int, int], tuple[tuple[str, ...], dict[str, object]]] = {}
 _synced_module: list[int] = [0]  # id of the module whose names are in the namespace
@@ -179,6 +203,10 @@ def _names_of(module) -> dict[str, object]:
             and name not in _OWN_NAMES
             and hasattr(module, name)
         }
+        if module.__name__ == "array_api_compat.numpy" and _version_key(
+            _numpy.__version__
+        ) >= (2,):
+            names.update({name: getattr(_numpy, name) for name in _CREATION_NAMES})
         _backend_names[id(module)] = names
     return names
 
@@ -208,3 +236,7 @@ def _sync_backend_namespace(module) -> None:
 
 
 xp.array_backend.add_listener(_sync_backend_namespace)
+
+if _blas_env.LOADED_BEFORE:
+    # NumPy or SciPy came first: their BLAS read the environment before cunumpy set it
+    threads._limit_loaded_blas_at_import()

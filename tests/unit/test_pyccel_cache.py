@@ -7,7 +7,7 @@ import os
 import stat
 import sys
 import tempfile
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -54,9 +54,10 @@ def cache(tmp_path, monkeypatch):
 
 def test_environment_variables_follow_the_package_name():
     cache = xp.kernels.PyccelCache("tree-d-3d")
-    assert (cache.cache_env, cache.openmp_env) == (
+    assert (cache.cache_env, cache.openmp_env, cache.flags_env) == (
         "TREE_D_3D_KERNEL_CACHE",
         "TREE_D_3D_OPENMP",
+        "TREE_D_3D_FLAGS",
     )
     custom = xp.kernels.PyccelCache("my.sim", env_prefix="SIM")
     assert custom.cache_env == "SIM_KERNEL_CACHE"
@@ -100,7 +101,56 @@ def test_key_changes_with_the_source_and_the_openmp_setting(
     assert cache.build_key(edited) != key
 
 
+def test_compiler_flags_change_the_key_and_reach_pyccel(
+    make_module, cache, monkeypatch
+):
+    # no compiler needed: the command is captured instead of run
+    pytest.importorskip("pyccel")
+    module = make_module()
+    monkeypatch.delenv(cache.flags_env, raising=False)
+    assert cache.flags() == ""
+    key = cache.build_key(module)
+    monkeypatch.setenv(cache.flags_env, "  -march=native   -O2 ")
+    assert cache.flags() == "-march=native -O2"
+    assert cache.build_key(module) != key
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=1, stdout="", stderr="captured")
+
+    monkeypatch.setattr(_pyccel_cache.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="captured"):
+        cache.compile(module)
+    assert "--flags=-march=native -O2" in calls[0]
+
+
+def test_a_module_names_its_own_flags(make_module, cache, monkeypatch):
+    # no compiler needed: the command is captured instead of run
+    pytest.importorskip("pyccel")
+    plain = make_module()
+    module = make_module(
+        "# cunumpy: flags -ffast-math\n    # cunumpy: flags   -O3 \n" + SOURCE,
+        name="tiny_fast",
+    )
+    monkeypatch.setenv(cache.flags_env, "-march=native")
+    assert cache.options(plain).flags == "-march=native"
+    assert cache.options(module).flags == "-ffast-math -O3 -march=native"
+    assert cache.options().flags == "-march=native"
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=1, stdout="", stderr="captured")
+
+    monkeypatch.setattr(_pyccel_cache.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="captured"):
+        cache.compile(module)
+    assert "--flags=-ffast-math -O3 -march=native" in calls[0]
+
+
 def test_key_changes_with_the_numpy_version(make_module, cache, monkeypatch):
+    pytest.importorskip("pyccel")  # the key holds the compiler's identity
     # a build is compiled against one NumPy's C API
     monkeypatch.setattr(_pyccel_cache, "_pyccel_version", lambda: "test")
     module = make_module()
@@ -125,6 +175,7 @@ def _fake_build(content):
 
 
 def test_a_build_that_cannot_be_imported_is_not_stored(make_module, cache, monkeypatch):
+    pytest.importorskip("pyccel")  # the key holds the compiler's identity
     # no compiler needed: the "build" is a file no interpreter can import
     monkeypatch.setattr(_pyccel_cache, "_pyccel_version", lambda: "test")
     monkeypatch.setattr(xp.kernels.PyccelCache, "_build", _fake_build(b"not a library"))
@@ -136,6 +187,7 @@ def test_a_build_that_cannot_be_imported_is_not_stored(make_module, cache, monke
 def test_a_build_that_crashes_the_interpreter_names_the_signal(
     make_module, cache, monkeypatch
 ):
+    pytest.importorskip("pyccel")  # the key holds the compiler's identity
     monkeypatch.setattr(_pyccel_cache, "_pyccel_version", lambda: "test")
     monkeypatch.setattr(xp.kernels.PyccelCache, "_build", _fake_build(b""))
     crashed = SimpleNamespace(returncode=-11, stdout="", stderr="Segmentation fault")
@@ -272,3 +324,134 @@ def test_the_cache_is_a_host_compiler(make_module, cache):
     kernel = xp.kernels.CompiledHostKernel(module, "add_one", cache)
     assert kernel.compiled
     assert kernel(4.0) == 5.0
+
+
+# A kernel that imports functions of another package: the package `kdeps` with an
+# @inline helper, a plain helper that imports from a third module, and a relative import.
+DEPENDENCY_FILES = {
+    "kdeps/__init__.py": "",
+    "kdeps/base.py": """
+def scale() -> float:
+    return 3.0
+""",
+    "kdeps/helpers.py": """
+from pyccel.decorators import inline
+
+from .base import scale
+
+
+@inline
+def twice(x: float) -> float:
+    return 2.0 * x
+
+
+def add_scaled(x: float, y: float) -> float:
+    return x + scale() * y
+""",
+}
+
+KERNEL_WITH_DEPENDENCIES = """
+import numpy as np
+
+from kdeps.helpers import add_scaled, twice
+
+
+def combine(x: float, y: float) -> float:
+    return twice(x) + add_scaled(0.0, y) + np.sqrt(4.0)
+"""
+
+
+@pytest.fixture
+def dependency_package(tmp_path, monkeypatch):
+    """Write the package `kdeps` on sys.path and return its folder."""
+    root = tmp_path / "deps"
+    for name, text in DEPENDENCY_FILES.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    monkeypatch.syspath_prepend(str(root))
+    yield root / "kdeps"
+    for name in [n for n in sys.modules if n == "kdeps" or n.startswith("kdeps.")]:
+        sys.modules.pop(name)
+
+
+def test_the_dependencies_are_found_in_build_order(
+    make_module, cache, dependency_package
+):
+    pytest.importorskip("pyccel")  # the helpers import pyccel.decorators
+    module = make_module(KERNEL_WITH_DEPENDENCIES, name="kernel_with_deps")
+    dependencies = cache.dependencies(module)
+    # numpy and pyccel are not built with the kernel; base before helpers
+    assert list(dependencies) == ["kdeps.base", "kdeps.helpers"]
+    assert dependencies["kdeps.base"] == DEPENDENCY_FILES["kdeps/base.py"]
+    assert cache.dependencies(make_module(SOURCE)) == {}
+
+
+def test_a_kernel_builds_with_its_dependencies_and_inlines_them(
+    make_module, cache, dependency_package
+):
+    pytest.importorskip("pyccel")
+    module = make_module(KERNEL_WITH_DEPENDENCIES, name="kernel_with_deps")
+    assert module.combine(1.0, 2.0) == 10.0  # the Python version
+    compiled = cache.compile(module)
+    assert compiled.combine(1.0, 2.0) == 10.0
+    assert compiled is not module
+    (build,) = [p for p in cache.cache_root().iterdir() if not p.name.startswith(".")]
+    # only the kernel's extension is kept: it contains the dependencies
+    extensions = [p.name for p in build.iterdir() if p.suffix in (".so", ".pyd")]
+    assert len(extensions) == 1 and extensions[0].startswith("kernel_with_deps")
+    # the @inline helper is inlined, the plain one called
+    generated = (build / "__pyccel__" / "kernel_with_deps.c").read_text()
+    assert "twice(" not in generated
+    assert "add_scaled(" in generated
+
+
+def test_editing_a_dependency_rebuilds_the_kernel(
+    make_module, cache, dependency_package
+):
+    pytest.importorskip("pyccel")
+    module = make_module(KERNEL_WITH_DEPENDENCIES, name="kernel_with_deps")
+    key = cache.build_key(module)
+    assert cache.compile(module).combine(1.0, 2.0) == 10.0
+    (dependency_package / "base.py").write_text(
+        DEPENDENCY_FILES["kdeps/base.py"].replace("3.0", "5.0")
+    )
+    assert cache.build_key(module) != key
+    assert cache.compile(module).combine(1.0, 2.0) == 14.0
+
+
+def test_import_cycles_are_an_error(cache, dependency_package, tmp_path):
+    (dependency_package / "base.py").write_text(
+        "from kdeps.helpers import twice\n" + DEPENDENCY_FILES["kdeps/base.py"]
+    )
+    # not executed: Python would refuse the cycle on import
+    path = tmp_path / "kernel_with_deps.py"
+    path.write_text(KERNEL_WITH_DEPENDENCIES)
+    module = ModuleType("kernel_with_deps")
+    module.__file__ = str(path)
+    with pytest.raises(
+        ImportError, match="kdeps.helpers -> kdeps.base -> kdeps.helpers"
+    ):
+        cache.dependencies(module)
+
+
+def test_the_rewritten_imports_keep_the_line_numbers(dependency_package):
+    source = (
+        "import math\n"
+        "from kdeps.helpers import (\n"
+        "    add_scaled,\n"
+        "    twice as double,\n"
+        ")\n"
+        "from .base import scale\n"
+        "x = 1\n"
+    )
+    rewritten = _pyccel_cache._rewrite_imports(source, "kdeps")
+    assert rewritten.splitlines() == [
+        "import math",
+        "from kdeps__helpers import add_scaled, twice as double",
+        "",
+        "",
+        "",
+        "from kdeps__base import scale",
+        "x = 1",
+    ]

@@ -34,7 +34,7 @@ uses it, read [Why CuNumpy uses `array-api-compat`](/cunumpy/guides/array-api-co
 
 NumPy and CuPy are not interchangeable for every function or object. A
 function that needs to follow an input array's location should use
-`get_array_module(array)` instead of assuming the global backend matches it.
+`get_array_module(array)` (or several arrays: CuPy's module if any is a CuPy array) instead of assuming the global backend matches it.
 
 ## Module layout
 
@@ -47,7 +47,7 @@ The submodules are named so that they do not hide a NumPy name (`rng`, not
 | Submodule | Backends | Contents |
 |---|---|---|
 | [`cunumpy`](/cunumpy/api/cunumpy/) | both | NumPy/CuPy namespace, backend selection, array inspection and conversion, `as_device_array`, `to_host_async`, `synchronize`, `host_call`, `evaluate_on_host`, `setup_on_host`, `scipy`, `require_version` |
-| [`cunumpy.kernels`](/cunumpy/api/cunumpy/kernels/) | both | `Kernel`, `KernelCatalog`, `PyccelKernel`, `CudaKernel`, `BoundLaunch`, `CudaKernelVariants`, `MetalKernel`, `metal_available`, `PyccelCache`, `KernelPackage`, `source_roots`, host implementations, `as_kernel_array`, `kernel_output`, `kernel_outputs`, `fuse` |
+| [`cunumpy.kernels`](/cunumpy/api/cunumpy/kernels/) | both | `Kernel`, `KernelCatalog`, `PyccelKernel`, `CudaKernel`, `CudaKernelTemplate`, `BoundLaunch`, `CudaKernelVariants`, `MetalKernel`, `metal_available`, `use_metal`, `metal_in_use`, `PyccelCache`, `KernelPackage`, `source_roots`, host implementations, `as_kernel_array`, `kernel_output`, `kernel_outputs`, `fuse` |
 | [`cunumpy.arguments`](/cunumpy/api/cunumpy/arguments/) | CUDA only | `CudaArguments`, `CudaStruct`, `CudaStructArguments`, `CudaStructValue`, `write_cuda_header` |
 | [`cunumpy.cuda`](/cunumpy/api/cunumpy/cuda/) | CUDA only | device selection and memory, `stream`, streams/events, `capture_graph`, `pin_memory`, debug mode, CUDA headers and source tools (`cuda_include_dir`, `parse_cuda_signature`) |
 | [`cunumpy.rng`](/cunumpy/api/cunumpy/rng/) | both | `random_streams`, `get_rng`, `philox_*` |
@@ -56,7 +56,8 @@ The submodules are named so that they do not hide a NumPy name (`rng`, not
 | [`cunumpy.integrate`](/cunumpy/api/cunumpy/integrate/) | both | `quad`, `odeint` (SciPy on the host, callbacks on the device) |
 | [`cunumpy.mpi`](/cunumpy/api/cunumpy/mpi/) | both | `mpi_buffer`, `MPIStaging`, CUDA-aware MPI detection, `synchronize_for_mpi`, and the MPI stand-ins of maybempi (`get_mpi`, `local_rank`, ...) |
 | [`cunumpy.profiling`](/cunumpy/api/cunumpy/profiling/) | both | `timed_region`, `nvtx_range`, `count_transfers`, `assert_no_transfers`, `TransferBudget` |
-| [`cunumpy.memory`](/cunumpy/api/cunumpy/memory/) | both | `HostStaging`, `HostCopy`, `DeviceMirror` |
+| [`cunumpy.threads`](/cunumpy/api/cunumpy/threads/) | CPU | `configure_threads`, `blas_threads`, `limit_blas_threads`, `thread_report`: BLAS limited next to the OpenMP kernels, oversubscription warnings; `set_openmp_threads`, `openmp_threads`: the OpenMP pool while running; `python -m cunumpy.threads` |
+| [`cunumpy.memory`](/cunumpy/api/cunumpy/memory/) | both | `HostStaging`, `HostCopy`, `DeviceMirror`, `DeviceCopies` |
 | [`cunumpy.petsc`](/cunumpy/api/cunumpy/petsc/) | both | `petsc_vec` |
 | [`cunumpy.kernel_testing`](/cunumpy/api/cunumpy/kernel_testing/) | both | pytest helpers for host/CUDA kernel pairs (not imported by `import cunumpy`) |
 

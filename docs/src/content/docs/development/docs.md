@@ -12,14 +12,14 @@ The site in `docs/` is built with [Astro](https://astro.build/) and
   `/cunumpy/api/cunumpy/`.
 
 The configuration (`defineDocs` in `docs/astro.config.mjs`), the look, the header and the build
-workflow come from the shared [starlight-theme](https://github.com/max-models/starlight-theme)
+workflow come from the shared [maxpages](https://github.com/max-models/maxpages)
 of the max-models projects; change them there, and update the version in `docs/package.json`
 and `.github/workflows/docs.yml` to pick up a new release.
 
 ## Requirements
 
 - Node 22 or newer.
-- The package installed with the `docs` extra: `pip install -e ".[docs]"`.
+- The package installed with the `docs` extra: `uv sync --extra docs`.
 
 ## Commands
 
@@ -45,5 +45,5 @@ The code on the [Particle codes](/cunumpy/guides/particle-codes/) page is read f
 ## CI
 
 `.github/workflows/docs.yml` builds the site on every push and pull request with the shared
-workflow of starlight-theme, checks that the main pages exist, and deploys `devel` to GitHub
+workflow of maxpages, checks that the main pages exist, and deploys `devel` to GitHub
 Pages.

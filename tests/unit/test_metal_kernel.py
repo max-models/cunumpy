@@ -143,3 +143,18 @@ def test_copies_are_counted():
     with xp.profiling.count_transfers() as counter:
         axpy()(x, 1.0, x, out=np.empty(8, np.float32))
     assert counter.to_device == 3 and counter.to_host == 1
+
+
+def test_the_metal_switch_is_off_by_default_and_turns_on_with_a_gpu():
+    assert not xp.kernels.metal_in_use()
+    if not xp.kernels.metal_available():
+        with pytest.raises(RuntimeError, match="Metal GPU"):
+            xp.kernels.use_metal()
+        assert not xp.kernels.metal_in_use()
+        return
+    try:
+        xp.kernels.use_metal()
+        assert xp.kernels.metal_in_use()
+    finally:
+        xp.kernels.use_metal(False)
+    assert not xp.kernels.metal_in_use()

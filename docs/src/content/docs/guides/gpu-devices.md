@@ -17,6 +17,8 @@ or return neutral values, so the calls can stay in the code unconditionally.
 | `synchronize()` | waits for the current device | no-op |
 | `stream()` | yields a new non-blocking stream | yields `None` |
 | `pin_memory(a)` | pinned host copy | raises `ImportError` without CuPy |
+| `shared_memory_fits(n, itemsize=8)` | whether `n` values fit the default 48 KiB block shared memory | same answer |
+| `max_shared_memory_per_block(device=None, opt_in=False)` | device shared memory per block (bytes) | 48 KiB default |
 
 ## Select a GPU
 
@@ -63,6 +65,29 @@ xp.cuda.free_memory()
 
 It cannot free memory still referenced by live arrays. If memory keeps
 growing, look for arrays kept alive by lists, caches or closures.
+
+## Shared memory per block
+
+Some kernels keep a per-block buffer in CUDA shared memory, for example a copy
+of a small grid that a block deposits into before adding it to the global grid
+(see [Particle codes](/cunumpy/guides/particle-codes/)). Decide the buffer
+size with `xp.cuda.shared_memory_fits(num_values, itemsize=8)`: it answers
+whether `num_values` values of `itemsize` bytes fit the 48 KiB that every CUDA
+block has without an opt-in, and returns the same answer on the NumPy backend
+so the strategy choice runs everywhere. Above that, ask the device's opt-in
+limit with `xp.cuda.max_shared_memory_per_block(opt_in=True)`; `CudaKernel`
+accepts `shared_mem=` up to that limit and sets the opt-in size at launch.
+
+```python
+nx = 2049
+if xp.cuda.shared_memory_fits(nx):  # nx * 8 <= 48 KiB on every GPU
+    shared_mem = 8 * nx  # per-block grid, then one global add
+else:  # too big: tile the deposit or use atomics
+    shared_mem = 0
+print(xp.cuda.max_shared_memory_per_block(opt_in=True))
+```
+
+`xp.cuda.DEFAULT_SHARED_MEMORY_PER_BLOCK` is the 48 KiB default in bytes.
 
 ## Asynchronous execution and synchronization
 

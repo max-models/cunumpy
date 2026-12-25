@@ -17,7 +17,8 @@ https://max-models.github.io/cunumpy/ and in `docs/` of the repository.
 * Helpers for explicit host/device transfers, device/stream/memory control, MPI
   with one rank per GPU, profiling.
 * A kernel layer for porting compiled CPU kernels (Pyccel, Numba, Python loops)
-  to CUDA one at a time: `PyccelKernel`, `CudaKernel`, `Kernel`,
+  to CUDA one at a time: `PyccelKernel`, `CudaKernel`, `CupyJitKernel`,
+  `NumbaCudaKernel`, `Kernel`,
   `KernelCatalog`, `CudaStruct`, `CudaStructArguments`, `DeviceMirror`, and test
   helpers in `cunumpy.kernel_testing`.
 
@@ -67,11 +68,12 @@ https://max-models.github.io/cunumpy/ and in `docs/` of the repository.
 | Task | Use |
 | --- | --- |
 | array math that should run on CPU or GPU | `xp.*` functions |
-| function receiving arrays from elsewhere | `array_xp = xp.get_array_module(a)`; `xp.assert_same_backend(a, b)` |
+| function receiving arrays from elsewhere | `array_xp = xp.get_array_module(a)` (several: `xp.get_array_module(a, b, c)`, CuPy if any is); `xp.assert_same_backend(a, b)` |
 | normalize inputs at an API boundary | `xp.to_cunumpy(a)` once |
 | hand data to SciPy/matplotlib/h5py | `xp.to_numpy(a)` |
 | call an existing NumPy-only kernel with GPU arrays (slow, correct) | `xp.kernels.PyccelKernel(fn, outputs=(...))` |
 | launch a hand-written CUDA C kernel | `xp.kernels.CudaKernel(source, "name")` / `CudaKernel.from_file(path)` |
+| write a CUDA kernel in Python | `xp.kernels.CupyJitKernel(fn)` (`cupyx.jit`: `jit.grid(1)`, `jit.atomic_add`) or `xp.kernels.NumbaCudaKernel(fn)` (numba-cuda: `cuda.grid(1)`); same launch keywords as `CudaKernel`; CuPy arrays only, `CudaArguments` flattened, no C structs; in a kernel folder `<name>_cupy_jit.py` / `<name>_numba_cuda.py`, or `Kernel(host, cupy_jit_kernel=fn, numba_cuda_kernel=fn)` |
 | run a Metal (MSL) kernel on an Apple silicon GPU, NumPy float32 in and out (float64 raises; `float64="cast"` computes in float32); not part of `Kernel` dispatch | `xp.kernels.MetalKernel(body, inputs=[...], outputs=[...])(*args, out=arrays, n_threads=n)`; check `xp.kernels.metal_available()` |
 | call host-only code (SciPy, file readers) with arguments of either backend | `xp.host_call(fun, *args)`; `@xp.evaluate_on_host` on a method; `@xp.setup_on_host` on `__init__` |
 | keep the live rows of particle arrays at the front | `n = xp.algorithms.compact_by_mask(alive, markers, weights)`; component-major `(ncomp, N)`: `axis=-1` |
@@ -84,8 +86,12 @@ https://max-models.github.io/cunumpy/ and in `docs/` of the repository.
 | host arrays reach kernels while CuPy is active | `Kernel(..., dispatch="arrays")` / `from_package(..., dispatch="arrays")`: CUDA only for device arguments |
 | one kernel folder declares its kernel in its own `__init__.py` | `kernel = xp.kernels.Kernel.from_folder(__name__, host_suffix="_pyccel", compile_host=..., dispatch="arrays")`; `<name>_numba.py`, `<name>_numpy.py` in the folder are further host implementations |
 | bring a `dispatch="arrays"` kernel's arguments to the side of the main array | `xp.kernels.as_kernel_array(a, like=grid, dtype=float)`; outputs: `with xp.kernels.kernel_output(out, like=grid, dtype=float) as buf:` (several: `with xp.kernels.kernel_outputs(a, b, like=grid, dtype=float) as (buf_a, buf_b):`); `strided=True` passes NumPy views in C order with gaps (`a[:, :n]`) to Pyccel hosts without a copy |
-| choose the host implementation (pyccel/numba/numpy/python) | `xp.kernels.set_host_kernel_implementation("numpy")`, `with xp.kernels.use_host_kernel_implementation(...)`, `CUNUMPY_HOST_KERNEL_IMPLEMENTATION=numpy`; default: first available of pyccel, numba, numpy; `kernel.selected()` |
-| require CUDA for device kernel dispatch | `xp.kernels.set_device_kernel_implementation("cuda")`, `get_device_kernel_implementation()`, `with xp.kernels.use_device_kernel_implementation(...)`, `CUNUMPY_DEVICE_KERNEL_IMPLEMENTATION=cuda`; default `None` preserves `missing_cuda` policy; explicit CUDA rejects host fallback |
+| a C version of a host kernel (SIMD loops) | `<name>_c.c` in the folder: `void <name>(...)` with the Pyccel arguments, arrays as `T *x, const int64_t *x_shape`; built by `KernelPackage.c_cache` (`xp.kernels.CCache`), implementation `"c"`, preferred to `"pyccel"`. float32 and float64 from one kernel: Pyccel `T = TypeVar("T", "float32[:]", "float64[:]")`; C defines `<name>_float32` and `<name>_float64`, C++ a `template <typename T> void <name>(T *x, ...)` |
+| a C++ version of a host kernel (geometry, std library) | `<name>_cpp.cpp`: the same function declared `extern "C"`, C++17 with `CXX`; implementation `"cpp"`, preferred to `"c"` and `"pyccel"` |
+| a Fortran version of a host kernel (existing Fortran, BLAS/LAPACK calls) | `<name>_f.f90`: `subroutine <name>(x, x_shape, a) bind(C)` with `iso_c_binding` kinds, scalars `value`, `integer(c_int64_t) :: x_shape(2)`; the axes are reversed: `real(c_double) :: x(x_shape(2), x_shape(1))`, Python's `x[i, j]` is `x(j + 1, i + 1)`. Built by `CCache` with `FC` (default `gfortran`) and `<PREFIX>_FORTRAN_FLAGS`; implementation `"fortran"`, after `"cpp"` and `"c"`, before `"pyccel"` |
+| link a C, C++ or Fortran kernel with a library | in the folder's `__init__.py`: `KERNEL_PACKAGE.from_folder(__name__, libraries=["blas"], library_dirs=[...], include_dirs=[...])` (relative paths: to the folder; part of the build key) |
+| choose the host implementation (cpp/c/fortran/pyccel/numba/numpy/python) | `xp.kernels.set_host_kernel_implementation("numpy")`, `with xp.kernels.use_host_kernel_implementation(...)`, `CUNUMPY_HOST_KERNEL_IMPLEMENTATION=numpy`; default: first available of cpp, c, fortran, pyccel, numba, numpy; `kernel.selected()` |
+| choose or require the device implementation | default: first loadable of `cuda_c` (CudaKernel), `cupy_jit`, `numba_cuda`, then `missing_cuda` policy; `xp.kernels.set_device_kernel_implementation("cuda")` = any of them, never the host fallback; `"cuda_c"`/`"cupy_jit"`/`"numba_cuda"` = only that one; `with xp.kernels.use_device_kernel_implementation(...)`, `CUNUMPY_DEVICE_KERNEL_IMPLEMENTATION=...`; `kernel.selected(device=True)` |
 | check host and CUDA kernels take the same parameters | `catalog.check_signatures()` (in a unit test) |
 | test a CUDA kernel's arithmetic without a GPU | `cunumpy.kernel_testing.emulate_cuda_kernel(kernel, *numpy_args, n_threads=n)` (C++ compiler; shared memory and __syncthreads ok, no warp ops; inline asm traps; compiled once per kernel and cached; `shared_mem=` for extern shared) |
 | shared-memory budget of a block | `xp.cuda.max_shared_memory_per_block()` (48 KiB without a GPU) |
@@ -107,6 +113,7 @@ https://max-models.github.io/cunumpy/ and in `docs/` of the repository.
 | PETSc solve on device arrays without copies | `xp.petsc.petsc_vec(array)` (CUDA/HIP petsc4py for CuPy arrays); `xp.synchronize()` around PETSc calls |
 | reduction inside a CUDA kernel (energy, max velocity) | `<cunumpy/reduce.cuh>`: `cunumpy_block_sum_to(out, v)`, `cunumpy_block_min/max`, `cunumpy_warp_sum` |
 | kernel writes into a host buffer owned by another library | `xp.memory.DeviceMirror(host_array)` + `<cunumpy/atomic.cuh>` |
+| host-built tables (mesh geometry, index maps) read by device kernels, copied once | `copies = xp.memory.DeviceCopies()`; `copies.get(key, host_or_nested_tuple)` copies again only when the host object is replaced |
 | N-D indexing in CUDA, non-contiguous arrays | `Array1D<T>`..`Array16D<T>` params from `<cunumpy/array_view.cuh>` |
 | one MPI rank per GPU | `bind_local_device()` → `from mpi4py import MPI` → `require_cuda_aware_mpi()` → `synchronize_for_mpi(...)` before each call |
 | timing GPU code | `with xp.profiling.timed_region("name") as t:` → `t.elapsed` |
@@ -115,7 +122,7 @@ https://max-models.github.io/cunumpy/ and in `docs/` of the repository.
 | check transfers per phase of a time loop | `b = xp.profiling.TransferBudget()`; `b.count("step")(fn)` or `with b.phase("output"):`; `b.require("step", allow={"to_host": {"max_nbytes": 8}})`; `b.check()` |
 | debug an illegal memory access | `CUNUMPY_CUDA_DEBUG=1`, then `compute-sanitizer` |
 | test on both backends | `cunumpy.kernel_testing.BACKENDS`, `backend` fixture, `requires_cupy` |
-| test CUDA vs host kernel | `cunumpy.kernel_testing.assert_kernels_agree(kernel, make_args, n_threads=...)` |
+| test CUDA vs host kernel | `cunumpy.kernel_testing.assert_kernels_agree(kernel, make_args, n_threads=...)` (every device implementation, or `implementations=[...]`; on the fake CuPy runs `cupy_jit` emulated and `numba_cuda` under `NUMBA_ENABLE_CUDASIM=1`) |
 
 ## API cheat sheet
 
@@ -131,6 +138,7 @@ xp.numpy_backend, xp.cupy_backend    # bools for the active backend
 xp.cupy_available() -> bool          # CuPy importable and functional (cached)
 xp.get_array_backend(a) -> "numpy" | "cupy"   # where this array lives
 xp.get_array_module(a)               # array_api_compat module for a's backend
+xp.get_array_module(a, b, ...)       # cupy's if any argument is a CuPy array
 xp.is_cpu(a), xp.is_gpu(a)
 xp.same_backend(*arrays) -> bool
 xp.assert_same_backend(*arrays)      # TypeError if mixed
@@ -169,12 +177,14 @@ MPI = (
 )  # mpi4py.MPI under mpirun/srun, else a serial stand-in (no MPI_Init)
 xp.mpi.launched_under_mpi()  # from the launcher env, without importing mpi4py
 xp.mpi.is_serial(MPI)  # True for the stand-in (re-exported from maybempi; MAYBEMPI=0/1)
-xp.mpi.mpi_is_cuda_aware(comm)  # collective, once at startup; remembered
+xp.mpi.detect_mpi_cuda_aware()  # library query (Open MPI / MPICH), remembered; unknown -> staged
+xp.mpi.mpi_is_cuda_aware(comm)  # collective probe, once at startup; remembered
 with xp.mpi.mpi_buffer(a) as buf:
-    comm.Send(buf, ...)  # host array, CUDA-aware device
+    comm.Send(buf, ...)  # host array, CUDA-aware device (non-contiguous packed on device)
 with xp.mpi.mpi_buffer(a, send=False, recv=True) as buf:
     ...  # array, or pinned staging copy
 xp.mpi.set_mpi_cuda_aware(True | False | None), xp.mpi.get_mpi_cuda_aware()
+xp.mpi.mpi_library_cuda_aware() -> bool | None  # pure query, no recording
 xp.mpi.exchange(
     comm, sends=[(send, dest, tag)], receives=[(recv, source, tag)]
 )  # waits for all transfers and GPU copy-back; MPI posting/wait errors abort comm
@@ -255,7 +265,9 @@ xp.set_backend("cupy")
 xp.cuda.bind_local_device()        # BEFORE `from mpi4py import MPI`; uses local_rank()
 from mpi4py import MPI
 xp.mpi.require_cuda_aware_mpi()   # collective; RuntimeError if MPI can't take device buffers
-xp.mpi.mpi_is_cuda_aware(comm=None) -> bool
+xp.mpi.mpi_is_cuda_aware(comm=None) -> bool  # collective probe
+xp.mpi.detect_mpi_cuda_aware() -> bool  # library query, recorded; unknown -> False
+xp.mpi.mpi_library_cuda_aware() -> bool | None  # library query only
 xp.mpi.local_rank() -> int        # node-local rank from launcher env vars
 xp.mpi.synchronize_for_mpi(*buffers)  # before every MPI call that touches device buffers
 ```
@@ -290,7 +302,7 @@ CuPy. Does not compile anything.
 k = xp.kernels.CudaKernel(source, name, *, block_size=128, options=(), include_dirs=(),
                   source_dir=None, structs=(), template_args=None,
                   check_signature=True, debug=None)
-k = xp.kernels.CudaKernel.from_file("push/push_cuda.cu")           # name "push"
+k = xp.kernels.CudaKernel.from_file("push/push_cuda.cu")           # name "push" (also push_cuda_c.cu, push.cu, or a file's only kernel)
 ks = xp.kernels.CudaKernel.all_from_file("ops.cu")                 # dict name -> kernel
 k(*args, n_threads=None, grid=None, block=None, shared_mem=0, stream=None)
 k.compile(log_stream=None); k.recompile(log_stream=None)
@@ -298,6 +310,10 @@ k.is_compiled  # successful compilation on the current CUDA device
 k.launch_shape(n_threads=None, *, grid=None, block=None, args=None) -> (grid, block)
 k.included_headers; k.compile_options(); k.debug_active()
 xp.kernels.CudaKernelVariants(factory).get(*key); .compile_all(keys, jobs=1)
+t = xp.kernels.CudaKernelTemplate(source, name, *, template_args=None, **CudaKernel options)
+t(*args, ...)  # instantiates name<float> or name<double> from the dtypes of the T* / ArrayND<T> arguments
+t.deduced; t.instantiate(Real=np.float32) -> CudaKernel; t.kernel_for(*args); t.instances; t.compile()
+xp.cuda.cuda_kernel_from_file(path)  # CudaKernelTemplate for a template, else CudaKernel (Kernel.from_folder uses it)
 xp.cuda.ctype_of(np.float64) == "double"
 xp.cuda.cuda_kernel_names(source); xp.cuda.parse_cuda_signature(source, name)
 xp.cuda.cuda_include_dir()
@@ -403,6 +419,15 @@ args = (CudaMarkerArguments if xp.is_gpu(markers) else MarkerArguments)(markers,
 A packed struct holds device
 addresses: re-pack after replacing an array (a `CudaStructArguments` does this
 itself at the next launch; make its fields properties to follow an owner's arrays).
+
+`DeviceCopies` (host data that rarely changes, read on the device; nothing is copied back):
+
+```python
+copies = xp.memory.DeviceCopies()
+tables = copies.get("locator", (corners, shapes, flat))  # CuPy copies, same structure
+copies.get("locator", same_tuple_object)  # the kept copies, no transfer
+copies.clear()
+```
 
 `DeviceMirror`:
 

@@ -7,6 +7,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
+from cunumpy._c_kernels import CCache
 from cunumpy._dispatch import Kernel
 from cunumpy._metal_kernel import MetalKernel
 from cunumpy._pyccel_cache import PyccelCache
@@ -79,6 +80,10 @@ class KernelPackage:
         a component-major ``(ncomp, N)`` or ``(N,)`` marker array.
     threadgroup : int, optional
         Threads per threadgroup of the Metal kernels. Default 256.
+    pyccel_args : sequence of str, optional
+        ``pyccel compile`` arguments the package's kernels need (e.g.
+        ``["--libs", "m"]``), passed on to :class:`~cunumpy.kernels.PyccelCache`;
+        ``CUNUMPY_PYCCEL_ARGS`` and ``<PREFIX>_PYCCEL_ARGS`` come after them.
 
     Examples
     --------
@@ -113,10 +118,13 @@ class KernelPackage:
         block_size: int = 256,
         n_threads_from: str | Callable[[tuple[Any, ...]], int] = "last_axis",
         threadgroup: int = 256,
+        pyccel_args: Sequence[str] = (),
     ) -> None:
         self.name = name
         #: The on-disk build cache of the package's Pyccel kernels.
-        self.cache = PyccelCache(name, env_prefix=env_prefix)
+        self.cache = PyccelCache(name, env_prefix=env_prefix, pyccel_args=pyccel_args)
+        #: The on-disk build cache of the package's C, C++ and Fortran kernels.
+        self.c_cache = CCache(name, env_prefix=env_prefix)
         self.host_suffix = host_suffix
         self.dispatch = dispatch
         self.block_size = block_size
@@ -133,12 +141,14 @@ class KernelPackage:
         Returns
         -------
         dict
-            ``host_suffix``, ``compile_host`` (:attr:`cache`), ``dispatch``,
+            ``host_suffix``, ``compile_host`` (:attr:`cache`), ``compile_c``
+            (:attr:`c_cache`), ``dispatch``,
             ``block_size`` and ``n_threads_from``.
         """
         return {
             "host_suffix": self.host_suffix,
             "compile_host": self.cache,
+            "compile_c": self.c_cache.compile,
             "dispatch": self.dispatch,
             "block_size": self.block_size,
             "n_threads_from": self.n_threads_from,
@@ -155,8 +165,9 @@ class KernelPackage:
             Passed on to :meth:`Kernel.from_folder
             <cunumpy.kernels.Kernel.from_folder>`, replacing the package's
             :attr:`options` of the same name (e.g. ``n_threads_from`` for a
-            kernel whose first array is not a per-marker array, or
-            ``include_dirs=xp.kernels.source_roots(...)``).
+            kernel whose first array is not a per-marker array,
+            ``include_dirs=xp.kernels.source_roots(...)``, or
+            ``libraries=["blas"]`` for a C or Fortran kernel that calls BLAS).
 
         Returns
         -------

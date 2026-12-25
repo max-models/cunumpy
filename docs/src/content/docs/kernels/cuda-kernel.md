@@ -176,9 +176,12 @@ push = xp.kernels.CudaKernel.from_file(
 )  # kernel name "push"
 ```
 
-`from_file` derives the kernel name from the file name minus the `_cuda.cu`
-suffix (override with `name=` or `suffix=`), and adds the file's directory to the
-include path, so `#include "helpers.cuh"` next to it works.
+`from_file` finds the kernel from the file: the file name minus its suffix
+(`_cuda_c.cu`, `_cuda.cu` or `.cu`) if the file defines a `__global__` function
+of that name, else the file's only `__global__` function, whatever the file is
+called. Pass `name=` for a file with several kernels, or `suffix=` to require one
+file name suffix. It adds the file's directory to the include path, so
+`#include "helpers.cuh"` next to it works.
 
 A file with several small kernels is loaded at once with `all_from_file`, which
 returns a dict by name; the kernels share one compilation:
@@ -287,6 +290,36 @@ __global__ void scale(T* x, T factor, int n) {
 scale_f64 = xp.kernels.CudaKernel(SCALE, "scale", template_args=(np.float64,))
 scale_f32 = xp.kernels.CudaKernel(SCALE, "scale", template_args=(np.float32,))
 ```
+
+A `CudaKernelTemplate` instantiates the template at the call instead: each type
+parameter an array is declared with (`T*`, `const T*`, `Array2D<T>`) is
+deduced from that argument's dtype, so one kernel object runs on float32 and
+float64 arrays. Each instantiation is a `CudaKernel`, created and compiled at
+its first launch and cached; scalars of type `T` are cast to the deduced type.
+Parameters that no array declares take their value from `template_args`, by
+name, or their C++ default:
+
+```python
+PUSH = r"""
+#include <cunumpy/arrays.cuh>
+
+template <typename Real, typename Compute = double>
+__global__ void push(Array2D<Real> x, const Real* v, Compute dt, int n) {
+    CUNUMPY_THREAD_1D(i, n);
+    x(i, 0) = static_cast<Real>(x(i, 0) + dt * static_cast<Compute>(v[i]));
+}
+"""
+push = xp.kernels.CudaKernelTemplate(PUSH, "push")
+push.deduced  # {'Real': 'x'}
+push(x32, v32, 0.1, n)  # launches push<float, double>
+push(x64, v64, 0.1, n)  # launches push<double, double>
+push.instantiate(Real=np.float32).compile()  # at setup
+```
+
+Storage and arithmetic types are separate parameters here: the markers are
+stored in `Real`, the update is computed in `Compute`. `Kernel.from_folder`
+makes a `CudaKernelTemplate` of a `.cu` file whose function is a template
+(unless `template_args` is a sequence, which fixes one instantiation).
 
 When the source itself is generated per variant (unrolled loops per dimension,
 per spline degree, per dtype), `CudaKernelVariants` creates one kernel per key

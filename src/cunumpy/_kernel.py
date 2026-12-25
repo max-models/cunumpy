@@ -165,7 +165,10 @@ class PyccelKernel:
         source = self._parameters
         if source is not None:
             return source() if callable(source) else tuple(source)
-        function = getattr(self._kernel, "python", self._kernel)
+        # a HostImplementations' reference (the Python version, else the NumPy one)
+        function = getattr(self._kernel, "reference", None) or getattr(
+            self._kernel, "python", self._kernel
+        )
         try:
             signature = inspect.signature(function)
         except (TypeError, ValueError):
@@ -496,9 +499,15 @@ class PyccelKernel:
         )
 
 
-HOST_IMPLEMENTATIONS = ("pyccel", "numba", "numpy", "python")
+HOST_IMPLEMENTATIONS = ("cpp", "c", "fortran", "pyccel", "numba", "numpy", "python")
 """The names of the host implementations a kernel can have, see
 :class:`~cunumpy.kernels.HostImplementations`.
+"""
+
+COMPILED_HOST_IMPLEMENTATIONS = ("cpp", "c", "fortran", "pyccel")
+"""The host implementations that are built ahead of a call (by
+:meth:`HostImplementations.compile <cunumpy.kernels.HostImplementations.compile>`):
+numba compiles at each call signature and is left out.
 """
 
 
@@ -515,21 +524,41 @@ _KERNEL_IMPLEMENTATION: str | None = _check_implementation(
     os.environ.get("CUNUMPY_HOST_KERNEL_IMPLEMENTATION", "").strip().lower() or None,
 )
 
+#: The host implementation set for one package only, by package name.
+_KERNEL_IMPLEMENTATION_PACKAGES: dict[str, str] = {}
 
-def set_host_kernel_implementation(name: str | None) -> None:
-    """Choose the host implementation every kernel runs, like ``set_backend``.
+
+def _host_implementation(package: str | None) -> str | None:
+    """Return the implementation set for ``package``, else the global one."""
+    if package is not None and package in _KERNEL_IMPLEMENTATION_PACKAGES:
+        return _KERNEL_IMPLEMENTATION_PACKAGES[package]
+    return _KERNEL_IMPLEMENTATION
+
+
+def set_host_kernel_implementation(
+    name: str | None, package: str | None = None
+) -> None:
+    """Choose the host implementation the kernels run, like ``set_backend``.
 
     A kernel that lacks the chosen implementation, or cannot load it (e.g.
     Pyccel failed to compile), raises instead of running another one. Device
     calls are not affected. The setting is global, not per thread;
-    ``CUNUMPY_HOST_KERNEL_IMPLEMENTATION`` sets it at import.
+    ``CUNUMPY_HOST_KERNEL_IMPLEMENTATION`` sets it at import. With `package`,
+    only the kernels of that package (the top-level one, e.g. ``"fluidplasma"`` for
+    its ``fluidplasma.kernels.<name>`` folders) are affected: a workflow that steps
+    several packages, one of them without that implementation, keeps running
+    the others' own choice.
 
     Parameters
     ----------
     name : str or None
         One of :data:`~cunumpy.kernels.HOST_IMPLEMENTATIONS` (``"python"`` is
         the uncompiled source of the Pyccel version), or None for the default
-        rule of :class:`~cunumpy.kernels.HostImplementations`.
+        rule of :class:`~cunumpy.kernels.HostImplementations` (with `package`,
+        None drops that package's setting).
+    package : str, optional
+        The top-level package whose kernels are affected; by default every
+        kernel.
 
     Raises
     ------
@@ -542,13 +571,28 @@ def set_host_kernel_implementation(name: str | None) -> None:
     >>> xp.kernels.get_host_kernel_implementation()
     'numpy'
     >>> xp.kernels.set_host_kernel_implementation(None)
+    >>> xp.kernels.set_host_kernel_implementation("numpy", package="fluidplasma")
+    >>> xp.kernels.get_host_kernel_implementation("fluidplasma")
+    'numpy'
+    >>> xp.kernels.get_host_kernel_implementation()
+    >>> xp.kernels.set_host_kernel_implementation(None, package="fluidplasma")
     """
     global _KERNEL_IMPLEMENTATION
-    _KERNEL_IMPLEMENTATION = _check_implementation(name)
+    if package is None:
+        _KERNEL_IMPLEMENTATION = _check_implementation(name)
+    elif name is None:
+        _KERNEL_IMPLEMENTATION_PACKAGES.pop(package, None)
+    else:
+        _KERNEL_IMPLEMENTATION_PACKAGES[package] = _check_implementation(name)
 
 
-def get_host_kernel_implementation() -> str | None:
+def get_host_kernel_implementation(package: str | None = None) -> str | None:
     """Return the host implementation that is set, or None for the default.
+
+    Parameters
+    ----------
+    package : str, optional
+        Return the setting of that package only, not the global one.
 
     Returns
     -------
@@ -560,21 +604,30 @@ def get_host_kernel_implementation() -> str | None:
     >>> xp.kernels.get_host_kernel_implementation() is None
     True
     """
-    return _KERNEL_IMPLEMENTATION
+    if package is None:
+        return _KERNEL_IMPLEMENTATION
+    return _KERNEL_IMPLEMENTATION_PACKAGES.get(package)
 
 
 @contextmanager
-def use_host_kernel_implementation(name: str | None) -> Iterator[None]:
+def use_host_kernel_implementation(
+    name: str | None, package: str | None = None
+) -> Iterator[None]:
     """Choose the host implementation inside a ``with`` block, like ``use_backend``.
 
     For tests and benchmarks, e.g. to run the code path of a machine without
     Pyccel. The setting is global, not per thread; the previous one is
-    restored on exit.
+    restored on exit. With `package`, only that package's kernels are
+    affected, so a test of one package's NumPy versions does not reach the
+    kernels of the packages it steps, which may have none.
 
     Parameters
     ----------
     name : str or None
         As for :func:`~cunumpy.kernels.set_host_kernel_implementation`.
+    package : str, optional
+        The top-level package whose kernels are affected; by default every
+        kernel.
 
     Yields
     ------
@@ -585,18 +638,41 @@ def use_host_kernel_implementation(name: str | None) -> Iterator[None]:
     >>> with xp.kernels.use_host_kernel_implementation("python"):
     ...     xp.kernels.get_host_kernel_implementation()
     'python'
+    >>> with xp.kernels.use_host_kernel_implementation("numpy", package="fluidplasma"):
+    ...     xp.kernels.get_host_kernel_implementation("fluidplasma")
+    'numpy'
     """
     global _KERNEL_IMPLEMENTATION
-    previous = _KERNEL_IMPLEMENTATION
-    set_host_kernel_implementation(name)
+    missing = object()
+    if package is None:
+        previous = _KERNEL_IMPLEMENTATION
+        set_host_kernel_implementation(name)
+        try:
+            yield
+        finally:
+            _KERNEL_IMPLEMENTATION = previous
+        return
+    previous_package = _KERNEL_IMPLEMENTATION_PACKAGES.get(package, missing)
+    set_host_kernel_implementation(name, package=package)
     try:
         yield
     finally:
-        _KERNEL_IMPLEMENTATION = previous
+        if previous_package is missing:
+            _KERNEL_IMPLEMENTATION_PACKAGES.pop(package, None)
+        else:
+            _KERNEL_IMPLEMENTATION_PACKAGES[package] = previous_package
 
 
-DEVICE_IMPLEMENTATIONS = ("cuda",)
-"""The names of the device implementations a kernel can have."""
+DEVICE_IMPLEMENTATIONS = ("cuda", "cuda_c", "cupy_jit", "numba_cuda")
+"""The device implementation settings: ``"cuda"`` (any CUDA implementation, never
+the host fallback), or one implementation: ``"cuda_c"`` (a CUDA C kernel,
+:class:`~cunumpy.kernels.CudaKernel`), ``"cupy_jit"`` (Python with ``cupyx.jit``,
+:class:`~cunumpy.kernels.CupyJitKernel`) or ``"numba_cuda"`` (Python with
+numba-cuda, :class:`~cunumpy.kernels.NumbaCudaKernel`)."""
+
+DEVICE_KERNEL_ORDER = ("cuda_c", "cupy_jit", "numba_cuda")
+"""The device implementations a kernel can have, in the order automatic selection
+tries them: the hand-written CUDA C kernel first."""
 
 
 def _check_device_implementation(name: str | None) -> str | None:
@@ -616,17 +692,23 @@ _DEVICE_KERNEL_IMPLEMENTATION = _check_device_implementation(
 def set_device_kernel_implementation(name: str | None) -> None:
     """Choose the device implementation for dispatched kernels.
 
-    With ``"cuda"``, a :class:`~cunumpy.kernels.Kernel` without a CUDA
-    implementation raises :class:`LookupError` on device arguments, even with
-    ``missing_cuda="fallback"``. Does not switch the array backend or affect
-    host calls or direct :class:`~cunumpy.kernels.CudaKernel` calls. Global,
-    not per thread; ``CUNUMPY_DEVICE_KERNEL_IMPLEMENTATION`` sets it at import.
+    In automatic mode (None) a :class:`~cunumpy.kernels.Kernel` runs its first
+    available device implementation of
+    :data:`~cunumpy.kernels.DEVICE_KERNEL_ORDER` (``"cuda_c"``, ``"cupy_jit"``,
+    ``"numba_cuda"``), else the host kernel if ``missing_cuda="fallback"``.
+    With ``"cuda"``, the same without the host fallback: a kernel without a
+    usable device implementation raises :class:`LookupError` on device
+    arguments. With ``"cuda_c"``, ``"cupy_jit"`` or ``"numba_cuda"``, only that
+    implementation runs, e.g. to compare a Python port with the CUDA C one. Does
+    not switch the array backend or affect host calls or direct kernel calls.
+    Global, not per thread; ``CUNUMPY_DEVICE_KERNEL_IMPLEMENTATION`` sets it at
+    import.
 
     Parameters
     ----------
     name : str or None
-        ``"cuda"`` (see :data:`~cunumpy.kernels.DEVICE_IMPLEMENTATIONS`), or
-        None for automatic selection.
+        One of :data:`~cunumpy.kernels.DEVICE_IMPLEMENTATIONS`, or None for
+        automatic selection.
 
     Raises
     ------
@@ -691,14 +773,27 @@ def use_device_kernel_implementation(name: str | None) -> Iterator[None]:
         _DEVICE_KERNEL_IMPLEMENTATION = previous
 
 
+def _c_contiguous(args: Sequence[Any], kwargs: Mapping[str, Any]) -> bool:
+    """Whether every NumPy array among the arguments is C-contiguous."""
+    import numpy as np
+
+    for value in (*args, *kwargs.values()):
+        if isinstance(value, np.ndarray) and not value.flags.c_contiguous:
+            return False
+    return True
+
+
 class HostImplementations:
     """Hold the host implementations of one kernel and call the selected one.
 
     Each implementation is loaded on first use (a Pyccel build, an import); a
     failed load is remembered in `errors`. A call runs the implementation set
-    with :func:`~cunumpy.kernels.set_host_kernel_implementation`, or else the
-    first available of ``"pyccel"``, ``"numba"`` and ``"numpy"``, and as a
-    last resort ``"python"`` with a :class:`RuntimeWarning` (once). Built by
+    for its package (``package``) or for every kernel
+    (:func:`~cunumpy.kernels.set_host_kernel_implementation`), or else the
+    first available of ``"cpp"``, ``"c"``, ``"fortran"``, ``"pyccel"``, ``"numba"`` and
+    ``"numpy"``, and as a last resort ``"python"`` with a :class:`RuntimeWarning` (once).
+    The C++, C and Fortran versions take C-contiguous arrays only: a call with a strided NumPy array
+    runs the next available implementation instead. Built by
     :meth:`Kernel.from_folder <cunumpy.kernels.Kernel.from_folder>`.
 
     Parameters
@@ -710,11 +805,16 @@ class HostImplementations:
         :data:`~cunumpy.kernels.HOST_IMPLEMENTATIONS`), a function returning
         the implementation or raising if it is unavailable. ``"python"`` is
         required.
+    package : str, optional
+        The top-level package of the kernel, e.g. ``"fluidplasma"``: the setting of
+        that package, when there is one, is used before the global one.
 
     Attributes
     ----------
     errors : dict of str to Exception
         The load errors, by implementation name.
+    package : str or None
+        The package the kernel belongs to, as passed in.
 
     Raises
     ------
@@ -736,6 +836,7 @@ class HostImplementations:
         self,
         name: str,
         loaders: Mapping[str, Callable[[], Callable[..., Any]]],
+        package: str | None = None,
     ) -> None:
         unknown = set(loaders) - set(HOST_IMPLEMENTATIONS)
         if unknown:
@@ -746,6 +847,7 @@ class HostImplementations:
         if "python" not in loaders:
             raise ValueError(f"kernel {name!r}: the 'python' implementation is needed")
         self.__name__ = name
+        self.package = package
         self._loaders = dict(loaders)
         self._loaded: dict[str, Callable[..., Any]] = {}
         self.errors: dict[str, BaseException] = {}
@@ -757,9 +859,67 @@ class HostImplementations:
         return tuple(name for name in HOST_IMPLEMENTATIONS if name in self._loaders)
 
     @property
+    def compiled_names(self) -> tuple[str, ...]:  # numpydoc ignore=RT01
+        """The implementations built by a compiler: ``"cpp"``, ``"c"``, ``"fortran"``, ``"pyccel"``.
+
+        Those the kernel has; a ``"pyccel"`` entry that only runs the Python
+        function (a kernel folder built without `compile_host`) is left out.
+        """
+        python = self._loaders["python"]
+        return tuple(
+            name
+            for name in COMPILED_HOST_IMPLEMENTATIONS
+            if name in self._loaders and self._loaders[name] is not python
+        )
+
+    def compile(self) -> dict[str, BaseException | None]:
+        """Build every compiled implementation now, not only the selected one.
+
+        A kernel with a C or Fortran version runs its Pyccel version for strided arrays, so
+        both are built; a failure is recorded in `errors` and returned, not raised.
+
+        Returns
+        -------
+        dict of str to Exception or None
+            For each of :attr:`compiled_names`, None if it was built (or loaded
+            from a cache), else the error.
+        """
+        results: dict[str, BaseException | None] = {}
+        for name in self.compiled_names:
+            try:
+                self.get(name)
+            except LookupError as error:
+                results[name] = error.__cause__ or error
+            else:
+                results[name] = None
+        return results
+
+    @property
     def python(self) -> Callable[..., Any]:
         """The uncompiled Python function (for signatures and reference results)."""
         return self.get("python")
+
+    @property
+    def reference(self) -> Callable[..., Any]:  # numpydoc ignore=RT01
+        """The function whose signature and annotations stand for the kernel.
+
+        The Python version, or, if its module cannot be imported (e.g. a Pyccel
+        source without Pyccel, as in Pyodide), the first that loads of the
+        NumPy and numba versions (the Python function of a numba dispatcher).
+
+        Raises
+        ------
+        LookupError
+            If none of them loads; the load errors are in `errors`.
+        """
+        for name in ("python", "numpy", "numba"):
+            if self.available(name):
+                function = self.get(name)
+                return getattr(function, "py_func", function)
+        raise LookupError(
+            f"kernel {self.__name__!r}: no Python, NumPy or numba version loads "
+            f"({self.errors!r})",
+        )
 
     def available(self, name: str) -> bool:
         """Return whether implementation `name` exists and loads (loads it now).
@@ -837,10 +997,11 @@ class HostImplementations:
             :func:`~cunumpy.kernels.set_host_kernel_implementation`, or the
             default.
         """
-        if _KERNEL_IMPLEMENTATION is not None:
-            return _KERNEL_IMPLEMENTATION
+        chosen = _host_implementation(self.package)
+        if chosen is not None:
+            return chosen
         if self._default is None:
-            for name in ("pyccel", "numba", "numpy"):
+            for name in HOST_IMPLEMENTATIONS[:-1]:
                 if self.available(name):
                     self._default = name
                     break
@@ -875,8 +1036,20 @@ class HostImplementations:
         """
         return resolve_host(self.get(self.selected()))
 
+    def _after_c(self) -> str:
+        """Return the implementation a call runs when the C++, C or Fortran version cannot take it."""
+        for name in ("pyccel", "numba", "numpy"):
+            if name in self.names and self.available(name):
+                return name
+        return "python"
+
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        return self.get(self.selected())(*args, **kwargs)
+        name = self.selected()
+        if name in ("cpp", "c", "fortran") and not _c_contiguous(args, kwargs):
+            # the generated wrapper takes C-contiguous arrays only: a strided view (a column
+            # slice of the marker storage) goes to the next implementation instead
+            name = self._after_c()
+        return self.get(name)(*args, **kwargs)
 
     def __repr__(self) -> str:
         return f"HostImplementations({self.__name__!r}, {list(self.names)})"
@@ -1079,8 +1252,10 @@ def as_kernel_array(
         Also take a NumPy array unchanged when it is in C order with gaps
         (positive strides, each at least the extent of the next axis), such as
         ``storage[:, :n]``. Pyccel's wrappers accept these without a copy; a
-        host kernel that needs contiguous memory must not use it. Default
-        False. CuPy arrays are always made C-contiguous.
+        host kernel that needs contiguous memory must not use it. A CuPy array
+        in that order is taken unchanged as well, for a device kernel whose array
+        parameters take strides (``Array2D<T>``, not ``CArray2D<T>``). Default
+        False; without it CuPy arrays are always made C-contiguous.
 
     Returns
     -------
@@ -1112,6 +1287,15 @@ def as_kernel_array(
 
         if not is_gpu(value):
             value = to_cupy(value)
+        if (
+            strided
+            and value.ndim > 0
+            and (dtype is None or value.dtype == cupy.dtype(dtype))
+            and _c_ordered_with_gaps(value)
+        ):
+            # a device kernel's Array<n>D parameter takes the strides: a view such
+            # as ``storage[:, :n]`` goes in as it is, without a copy in and out
+            return value
         result = cupy.ascontiguousarray(value, dtype=dtype)
         if _COUNTERS and _is_device_copy(value, result):
             _record(
@@ -1285,7 +1469,17 @@ def kernel_outputs(
     )
 
 
-_SCALAR_ANNOTATIONS = {"int", "float", "bool", "complex", "str"}
+_SCALAR_ANNOTATIONS = {
+    "int",
+    "int32",
+    "int64",
+    "float",
+    "float32",
+    "float64",
+    "bool",
+    "complex",
+    "str",
+}
 
 
 def outputs_from_annotations(function: Callable[..., Any]) -> tuple[str, ...] | None:

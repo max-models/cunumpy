@@ -500,8 +500,24 @@ def segment_sum(values: Any, keys: Any, n_segments: int, *, out: Any = None) -> 
 _RADIX_MIN_SIZE = 4096
 
 
+def _compiled_radix_argsort(keys: np.ndarray) -> np.ndarray | None:
+    """Return the compiled argsort of int64 ``keys``, or None without a compiler."""
+    try:
+        from cunumpy._kernels_src.radix_argsort import kernel as radix_argsort
+
+        order = np.empty(keys.size, dtype=np.int64)
+        radix_argsort(np.ascontiguousarray(keys), order)
+    except Exception:  # noqa: BLE001 -- no compiled kernel: the NumPy sort below
+        return None
+    return order
+
+
 def _radix_argsort(keys: np.ndarray) -> np.ndarray:
     """Argsort integer `keys` stably, by an LSD radix sort on 16-bit digits."""
+    if keys.dtype == np.int64 and keys.size <= 0xFFFFFFFF:
+        order = _compiled_radix_argsort(keys)
+        if order is not None:
+            return order
     low = keys.min()
     span = int(keys.max()) - int(low)
     if keys.dtype.kind == "i":

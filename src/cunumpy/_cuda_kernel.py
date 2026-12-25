@@ -45,6 +45,7 @@ __all__ = [
     "BoundLaunch",
     "CudaArguments",
     "CudaKernel",
+    "CudaKernelTemplate",
     "CudaKernelVariants",
     "CudaParameter",
     "CudaStruct",
@@ -52,6 +53,7 @@ __all__ = [
     "CudaStructValue",
     "ctype_of",
     "cuda_include_dir",
+    "cuda_kernel_from_file",
     "cuda_kernel_names",
     "include_hash",
     "parse_cuda_signature",
@@ -468,6 +470,34 @@ def cuda_kernel_names(source: str) -> list[str]:
     ['scale', 'shift']
     """
     return list(dict.fromkeys(_GLOBAL_FUNCTION.findall(_strip_comments(source))))
+
+
+CUDA_FILE_SUFFIXES = ("_cuda_c.cu", "_cuda.cu", ".cu")
+"""File name suffixes stripped to find a kernel's name, longest first."""
+
+
+def _kernel_name_from_file(file_name: str, source: str, suffix: str | None) -> str:
+    """Return the kernel of a CUDA file named by its file name or its only kernel."""
+    if suffix is not None:
+        if not file_name.endswith(suffix):
+            raise ValueError(
+                f"{file_name} does not end with {suffix!r}; pass the kernel name",
+            )
+        return file_name[: -len(suffix)]
+    names = cuda_kernel_names(source)
+    stem = next(
+        (file_name[: -len(s)] for s in CUDA_FILE_SUFFIXES if file_name.endswith(s)),
+        None,
+    )
+    if stem in names:
+        return stem
+    if len(names) == 1:
+        return names[0]
+    found = ", ".join(names) if names else "none"
+    raise ValueError(
+        f"cannot tell the kernel of {file_name}: no __global__ function named "
+        f"{stem!r}, and it defines {len(names)} ({found}); pass the kernel name",
+    )
 
 
 def _compile_in_threads(
@@ -1437,6 +1467,55 @@ class CudaStruct:
         return f"CudaStruct({self._name!r}, {len(self._fields)} fields)"
 
 
+class _TemplateParameter(NamedTuple):
+    """A parameter of a ``template <...>`` list."""
+
+    is_type: bool
+    name: str
+    default: str | None
+
+
+def _template_parameters(text: str) -> tuple[_TemplateParameter, ...]:
+    """Parse a template parameter list such as ``typename T, int N = 3``."""
+    parameters = []
+    for part in _split_top_level(text):
+        part = part.strip()
+        if not part:
+            continue
+        head, equals, default = part.partition("=")
+        words = head.split()
+        if len(words) < 2 or "..." in head:
+            raise ValueError(f"cannot parse the template parameter {part!r}")
+        parameters.append(
+            _TemplateParameter(
+                words[0] in ("typename", "class"),
+                words[-1],
+                default.strip() if equals else None,
+            ),
+        )
+    return tuple(parameters)
+
+
+def _find_global(code: str, name: str) -> tuple[str | None, str]:
+    """Return the template parameter list (None if no template) and parameter list of `name`."""
+    pattern = r"(?:template\s*<(?P<template>[^{};]*?)>\s*)?__global__\s+void\s+"
+    match = re.search(pattern + re.escape(name) + r"\s*\(", code)
+    if match is None:
+        raise ValueError(f"no __global__ function {name!r} found in the CUDA source")
+
+    depth, start = 1, match.end()
+    for pos in range(start, len(code)):
+        if code[pos] == "(":
+            depth += 1
+        elif code[pos] == ")":
+            depth -= 1
+            if depth == 0:
+                break
+    else:
+        raise ValueError(f"unbalanced parentheses in the signature of {name!r}")
+    return match.group("template"), code[start:pos].strip()
+
+
 def parse_cuda_signature(
     source: str,
     name: str,
@@ -1489,35 +1568,25 @@ def parse_cuda_signature(
     for struct in structs.values():
         struct.check_source(code)
 
-    pattern = r"(?:template\s*<(?P<template>[^{};]*?)>\s*)?__global__\s+void\s+"
-    match = re.search(pattern + re.escape(name) + r"\s*\(", code)
-    if match is None:
-        raise ValueError(f"no __global__ function {name!r} found in the CUDA source")
-
-    depth, start = 1, match.end()
-    for pos in range(start, len(code)):
-        if code[pos] == "(":
-            depth += 1
-        elif code[pos] == ")":
-            depth -= 1
-            if depth == 0:
-                break
-    else:
-        raise ValueError(f"unbalanced parentheses in the signature of {name!r}")
-    params = code[start:pos].strip()
-
-    template = match.group("template")
+    template, params = _find_global(code, name)
     if template is not None:
-        template_params = [p.split() for p in _split_top_level(template) if p.strip()]
-        if template_args is None or len(template_args) != len(template_params):
+        template_params = _template_parameters(template)
+        given = () if template_args is None else tuple(template_args)
+        required = max(
+            (i + 1 for i, p in enumerate(template_params) if p.default is None),
+            default=0,
+        )
+        if not required <= len(given) <= len(template_params):
             raise ValueError(
-                f"{name!r} is a template with {len(template_params)} parameters; "
-                f"pass them as template_args",
+                f"{name!r} is a template with {len(template_params)} parameters "
+                f"({required} without a default); pass them as template_args",
             )
-        for words, value in zip(template_params, template_args):
-            if words[0] in ("typename", "class"):
+        values = given + tuple(p.default for p in template_params[len(given) :])
+        # backwards, so that a default naming an earlier parameter is replaced too
+        for param, value in reversed(list(zip(template_params, values))):
+            if param.is_type:
                 params = re.sub(
-                    r"\b" + re.escape(words[-1]) + r"\b",
+                    r"\b" + re.escape(param.name) + r"\b",
                     _template_arg(value),
                     params,
                 )
@@ -1907,7 +1976,165 @@ def _is_capturing(stream: Any) -> bool:
         return False
 
 
-class CudaKernel:
+class _LaunchConfig:
+    """The launch configuration of a device kernel: block shape, launch size, debug mode.
+
+    Shared by :class:`~cunumpy.kernels.CudaKernel` and the Python device kernels
+    (:class:`~cunumpy.kernels.CupyJitKernel`, :class:`~cunumpy.kernels.NumbaCudaKernel`),
+    so that all of them take the same launch keywords.
+    """
+
+    _block: tuple[int, ...]
+    _debug: bool | None
+
+    @staticmethod
+    def _check_block(block: tuple[int, ...]) -> tuple[int, ...]:
+        if any(n <= 0 for n in block):
+            raise ValueError(f"block sizes must be positive, got {block}")
+        if math.prod(block) > _MAX_THREADS_PER_BLOCK:
+            raise ValueError(
+                f"a block has at most {_MAX_THREADS_PER_BLOCK} threads, got "
+                f"{block} = {math.prod(block)}",
+            )
+        return block
+
+    def _init_launch(
+        self,
+        block_size: int | Sequence[int],
+        n_threads_from: Callable[[tuple[Any, ...]], Any] | str | None,
+        debug: bool | None,
+    ) -> None:
+        self._block = self._check_block(_as_shape(block_size, "block_size"))
+        self.n_threads_from = n_threads_from
+        self._debug = None if debug is None else bool(debug)
+
+    @property
+    def block_size(self) -> int | tuple[int, ...]:
+        """The threads per block: an integer for 1D blocks, else a tuple."""
+        return self._block[0] if len(self._block) == 1 else self._block
+
+    @property
+    def debug(self) -> bool | None:
+        """The kernel's debug setting: True, False, or None for the global one."""
+        return self._debug
+
+    def debug_active(self) -> bool:
+        """Return whether debug mode applies to this kernel now.
+
+        Returns
+        -------
+        bool
+            The kernel's own `debug` setting, else the current global one
+            (:func:`~cunumpy.cuda.get_cuda_debug`).
+        """
+        if self._debug is not None:
+            return self._debug
+        from cunumpy._device import get_cuda_debug
+
+        return get_cuda_debug()
+
+    @property
+    def n_threads_from(self) -> Callable[[tuple[Any, ...]], Any] | None:
+        """The launch size inference: a callable of the argument tuple, or None; settable as in the constructor."""
+        return self._n_threads_from
+
+    def _default_n_threads(self, args: tuple[Any, ...]) -> int | tuple[int, ...]:
+        return _first_array_shape(args, len(self._block))
+
+    @n_threads_from.setter
+    def n_threads_from(
+        self,
+        value: Callable[[tuple[Any, ...]], Any] | str | None,
+    ) -> None:
+        automatic = isinstance(value, str) and value == "auto"
+        if automatic:
+            value = self._default_n_threads
+        elif isinstance(value, str) and value == "first_array":
+            value = _first_array_length
+        elif isinstance(value, str) and value == "last_axis":
+            value = _last_axis_length
+        if value is not None and not callable(value):
+            raise TypeError(
+                "n_threads_from must be callable, 'auto', 'first_array', "
+                "'last_axis' or None"
+            )
+        self._automatic_threads = automatic
+        self._n_threads_from = value
+
+    def launch_shape(
+        self,
+        n_threads: int | Sequence[int] | None = None,
+        *,
+        grid: int | Sequence[int] | None = None,
+        block: int | Sequence[int] | None = None,
+        args: Sequence[Any] | None = None,
+    ) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        """Return the ``(grid, block)`` a call with these launch arguments uses.
+
+        Parameters
+        ----------
+        n_threads : int or sequence of int, optional
+            Number of threads, as for :meth:`~cunumpy.kernels.CudaKernel.__call__`.
+        grid : int or sequence of int, optional
+            Number of blocks, instead of `n_threads`.
+        block : int or sequence of int, optional
+            Block shape, instead of :attr:`block_size`.
+        args : sequence, optional
+            Call arguments, to infer the launch size (:attr:`n_threads_from`)
+            when neither `n_threads` nor `grid` is given.
+
+        Returns
+        -------
+        tuple of (tuple of int, tuple of int)
+            The grid and block shapes. A grid with a zero dimension launches
+            nothing.
+
+        Raises
+        ------
+        TypeError
+            If not exactly one of `n_threads` and `grid` is given or inferred.
+
+        Examples
+        --------
+        >>> kernel = xp.kernels.CudaKernel(
+        ...     'extern "C" __global__ void f(double* a) {}', "f", block_size=(16, 16))
+        >>> kernel.launch_shape((100, 50))
+        ((7, 4), (16, 16))
+        """
+        block_shape = (
+            self._block
+            if block is None
+            else self._check_block(_as_shape(block, "block"))
+        )
+        if n_threads is None and grid is None and args is not None:
+            if self._automatic_threads:
+                n_threads = _first_array_shape(args, len(block_shape))
+            elif self._n_threads_from is not None:
+                n_threads = self._n_threads_from(tuple(args))
+        if (n_threads is None) == (grid is None):
+            raise TypeError("pass exactly one of n_threads and grid")
+
+        if grid is not None:
+            grid_shape = _as_shape(grid, "grid")
+            if any(n < 0 for n in grid_shape):
+                raise ValueError(f"grid must be non-negative, got {grid_shape}")
+            return grid_shape, block_shape
+
+        threads = _as_shape(n_threads, "n_threads")
+        if any(n < 0 for n in threads):
+            raise ValueError(f"n_threads must be non-negative, got {threads}")
+        if len(block_shape) != len(threads):
+            if len(block_shape) != 1:
+                raise ValueError(
+                    f"block {block_shape} and n_threads {threads} have different "
+                    "numbers of dimensions",
+                )
+            block_shape = block_shape + (1,) * (len(threads) - 1)
+        grid_shape = tuple((n + b - 1) // b for n, b in zip(threads, block_shape))
+        return grid_shape, block_shape
+
+
+class CudaKernel(_LaunchConfig):
     """A CUDA C kernel, compiled with NVRTC through CuPy.
 
     The ``__global__`` signature is parsed at construction (no GPU needed)
@@ -1988,17 +2215,6 @@ class CudaKernel:
     >>> axpy(2.0, x, y, x.size, n_threads=x.size)  # doctest: +SKIP
     """
 
-    @staticmethod
-    def _check_block(block: tuple[int, ...]) -> tuple[int, ...]:
-        if any(n <= 0 for n in block):
-            raise ValueError(f"block sizes must be positive, got {block}")
-        if math.prod(block) > _MAX_THREADS_PER_BLOCK:
-            raise ValueError(
-                f"a block has at most {_MAX_THREADS_PER_BLOCK} threads, got "
-                f"{block} = {math.prod(block)}",
-            )
-        return block
-
     def __init__(
         self,
         source: str,
@@ -2015,10 +2231,8 @@ class CudaKernel:
         n_threads_from: Callable[[tuple[Any, ...]], Any] | str | None = "auto",
         check_finite: bool = False,
     ) -> None:
-        self._block = self._check_block(_as_shape(block_size, "block_size"))
-        self.n_threads_from = n_threads_from
+        self._init_launch(block_size, n_threads_from, debug)
         self._check_finite = bool(check_finite)
-        self._debug = None if debug is None else bool(debug)
         self._source = source
         self._name = name
         self._include_dirs = tuple(Path(d) for d in include_dirs)
@@ -2050,20 +2264,26 @@ class CudaKernel:
         path: str | Path,
         name: str | None = None,
         *,
-        suffix: str = "_cuda.cu",
+        suffix: str | None = None,
         **kwargs: Any,
     ) -> CudaKernel:
         """Create a kernel from a CUDA source file.
+
+        Without `name` the kernel is found from the file: the file name without
+        its suffix (``_cuda_c.cu``, ``_cuda.cu`` or ``.cu``: ``axpy_cuda.cu``,
+        ``axpy_cuda_c.cu`` and ``axpy.cu`` give ``axpy``) if the file defines a
+        ``__global__`` function of that name, else the file's only
+        ``__global__`` function, whatever the file is called.
 
         Parameters
         ----------
         path : str or Path
             Path of the CUDA source file.
         name : str, optional
-            Name of the kernel function; by default the file name without
-            `suffix` (``axpy_cuda.cu`` -> ``axpy``).
+            Name of the kernel function; by default found from the file.
         suffix : str, optional
-            File name suffix stripped to get the default name.
+            Strip exactly this file name suffix to get the default name, and
+            raise if the file name does not end with it.
         **kwargs
             Passed on to :class:`CudaKernel`. The file's directory is added
             to `include_dirs` and is the `source_dir`.
@@ -2076,22 +2296,21 @@ class CudaKernel:
         Raises
         ------
         ValueError
-            If `name` is not given and the file name does not end in `suffix`.
+            If `name` is not given and the kernel cannot be found: the file
+            does not end in `suffix`, or neither its name nor a single
+            ``__global__`` function names it.
 
         Examples
         --------
         >>> push = xp.kernels.CudaKernel.from_file("push/push_cuda.cu")  # doctest: +SKIP
         """
         path = Path(path)
+        source = path.read_text()
         if name is None:
-            if not path.name.endswith(suffix):
-                raise ValueError(
-                    f"{path.name} does not end with {suffix!r}; pass the kernel name",
-                )
-            name = path.name[: -len(suffix)]
+            name = _kernel_name_from_file(path.name, source, suffix)
         include_dirs = (path.parent, *kwargs.pop("include_dirs", ()))
         kwargs.setdefault("source_dir", path.parent)
-        return cls(path.read_text(), name, include_dirs=include_dirs, **kwargs)
+        return cls(source, name, include_dirs=include_dirs, **kwargs)
 
     @classmethod
     def all_from_file(cls, path: str | Path, **kwargs: Any) -> dict[str, CudaKernel]:
@@ -2154,34 +2373,9 @@ class CudaKernel:
         return self._source
 
     @property
-    def block_size(self) -> int | tuple[int, ...]:
-        """The threads per block: an integer for 1D blocks, else a tuple."""
-        return self._block[0] if len(self._block) == 1 else self._block
-
-    @property
     def options(self) -> tuple[str, ...]:
         """NVRTC options as given, with ``-I`` for `include_dirs` (see :meth:`compile_options`)."""
         return self._options
-
-    @property
-    def debug(self) -> bool | None:
-        """The kernel's debug setting: True, False, or None for the global one."""
-        return self._debug
-
-    def debug_active(self) -> bool:
-        """Return whether debug mode applies to this kernel now.
-
-        Returns
-        -------
-        bool
-            The kernel's own `debug` setting, else the current global one
-            (:func:`~cunumpy.cuda.get_cuda_debug`).
-        """
-        if self._debug is not None:
-            return self._debug
-        from cunumpy._device import get_cuda_debug
-
-        return get_cuda_debug()
 
     @property
     def include_dirs(self) -> tuple[Path, ...]:
@@ -2242,34 +2436,6 @@ class CudaKernel:
     def structs(self) -> tuple[CudaStruct, ...]:
         """Struct types passed to the kernel by value."""
         return self._structs
-
-    @property
-    def n_threads_from(self) -> Callable[[tuple[Any, ...]], Any] | None:
-        """The launch size inference: a callable of the argument tuple, or None; settable as in the constructor."""
-        return self._n_threads_from
-
-    def _default_n_threads(self, args: tuple[Any, ...]) -> int | tuple[int, ...]:
-        return _first_array_shape(args, len(self._block))
-
-    @n_threads_from.setter
-    def n_threads_from(
-        self,
-        value: Callable[[tuple[Any, ...]], Any] | str | None,
-    ) -> None:
-        automatic = isinstance(value, str) and value == "auto"
-        if automatic:
-            value = self._default_n_threads
-        elif isinstance(value, str) and value == "first_array":
-            value = _first_array_length
-        elif isinstance(value, str) and value == "last_axis":
-            value = _last_axis_length
-        if value is not None and not callable(value):
-            raise TypeError(
-                "n_threads_from must be callable, 'auto', 'first_array', "
-                "'last_axis' or None"
-            )
-        self._automatic_threads = automatic
-        self._n_threads_from = value
 
     @property
     def check_finite(self) -> bool:
@@ -2497,78 +2663,6 @@ class CudaKernel:
                 f"flattening argument objects, got {len(values)}",
             )
         return tuple([check(v) for check, v in zip(self._checkers, values)])
-
-    def launch_shape(
-        self,
-        n_threads: int | Sequence[int] | None = None,
-        *,
-        grid: int | Sequence[int] | None = None,
-        block: int | Sequence[int] | None = None,
-        args: Sequence[Any] | None = None,
-    ) -> tuple[tuple[int, ...], tuple[int, ...]]:
-        """Return the ``(grid, block)`` a call with these launch arguments uses.
-
-        Parameters
-        ----------
-        n_threads : int or sequence of int, optional
-            Number of threads, as for :meth:`~cunumpy.kernels.CudaKernel.__call__`.
-        grid : int or sequence of int, optional
-            Number of blocks, instead of `n_threads`.
-        block : int or sequence of int, optional
-            Block shape, instead of :attr:`block_size`.
-        args : sequence, optional
-            Call arguments, to infer the launch size (:attr:`n_threads_from`)
-            when neither `n_threads` nor `grid` is given.
-
-        Returns
-        -------
-        tuple of (tuple of int, tuple of int)
-            The grid and block shapes. A grid with a zero dimension launches
-            nothing.
-
-        Raises
-        ------
-        TypeError
-            If not exactly one of `n_threads` and `grid` is given or inferred.
-
-        Examples
-        --------
-        >>> kernel = xp.kernels.CudaKernel(
-        ...     'extern "C" __global__ void f(double* a) {}', "f", block_size=(16, 16))
-        >>> kernel.launch_shape((100, 50))
-        ((7, 4), (16, 16))
-        """
-        block_shape = (
-            self._block
-            if block is None
-            else self._check_block(_as_shape(block, "block"))
-        )
-        if n_threads is None and grid is None and args is not None:
-            if self._automatic_threads:
-                n_threads = _first_array_shape(args, len(block_shape))
-            elif self._n_threads_from is not None:
-                n_threads = self._n_threads_from(tuple(args))
-        if (n_threads is None) == (grid is None):
-            raise TypeError("pass exactly one of n_threads and grid")
-
-        if grid is not None:
-            grid_shape = _as_shape(grid, "grid")
-            if any(n < 0 for n in grid_shape):
-                raise ValueError(f"grid must be non-negative, got {grid_shape}")
-            return grid_shape, block_shape
-
-        threads = _as_shape(n_threads, "n_threads")
-        if any(n < 0 for n in threads):
-            raise ValueError(f"n_threads must be non-negative, got {threads}")
-        if len(block_shape) != len(threads):
-            if len(block_shape) != 1:
-                raise ValueError(
-                    f"block {block_shape} and n_threads {threads} have different "
-                    "numbers of dimensions",
-                )
-            block_shape = block_shape + (1,) * (len(threads) - 1)
-        grid_shape = tuple((n + b - 1) // b for n, b in zip(threads, block_shape))
-        return grid_shape, block_shape
 
     def _validate_launch(
         self,
@@ -3014,3 +3108,471 @@ class CudaKernelVariants:
 
     def __repr__(self) -> str:
         return f"CudaKernelVariants({len(self._kernels)} variants)"
+
+
+def _parameter_name(text: str) -> str:
+    """Return the name of a kernel parameter such as ``const T* __restrict__ x``."""
+    tokens = _TOKEN.findall(_VIEW.sub(_normalize_view, text))
+    words = [t for t in tokens if t != "*" and not t.startswith("[")]
+    if not words:
+        raise ValueError(f"cannot parse the kernel parameter {text.strip()!r}")
+    return words[-1]
+
+
+def _deduced_from(param: str, type_name: str) -> bool:
+    """Return whether the kernel parameter `param` is an array of `type_name`.
+
+    That is a pointer (``T*``, ``const T* __restrict__``) or an array view
+    (``Array2D<T>``, ``CArray1D<const T>``).
+    """
+    for view in _VIEW.finditer(param):
+        element = view.group(3).replace("const", "").strip()
+        if element == type_name:
+            return True
+    word = r"(?<![\w:<])" + re.escape(type_name) + r"(?![\w>])"
+    return re.search(word + r"\s*(?:const\s*)?\*", param) is not None
+
+
+class CudaKernelTemplate(_LaunchConfig):
+    """A CUDA C function template, instantiated for the dtypes of its arguments.
+
+    Each type parameter of the ``template <...>`` that an array parameter is
+    declared with (``T*``, ``const T*``, ``Array2D<T>``) is deduced at every
+    call from that argument's dtype: a call with float32 arrays launches
+    ``name<float>``, one with float64 arrays ``name<double>``. Each
+    instantiation is a :class:`CudaKernel`, created and compiled at its first
+    use and then reused, so calls are checked as for a :class:`CudaKernel`.
+    Parameters that are not deduced take their value from `template_args` or
+    their C++ default (``typename Compute = double``).
+
+    Parameters
+    ----------
+    source : str
+        CUDA C++ source code.
+    name : str
+        Name of the ``__global__`` function template.
+    template_args : mapping of str to Any, optional
+        Fixed template arguments by parameter name: C types or dtypes for
+        type parameters, ints or bools for non-type parameters. A fixed type
+        parameter is not deduced.
+    block_size : int or sequence of int, optional
+        Threads per block, as for :class:`CudaKernel`.
+    n_threads_from : callable or str or None, optional
+        The launch size inference, as for :class:`CudaKernel`.
+    debug : bool or None, optional
+        Debug mode, as for :class:`CudaKernel`.
+    check_finite : bool, optional
+        Check the arrays for NaN and inf after every launch, as for
+        :class:`CudaKernel`.
+    **kernel_options
+        Passed on to every :class:`CudaKernel` instantiation: ``options``,
+        ``include_dirs``, ``source_dir``, ``structs``, ``check_signature``.
+
+    Raises
+    ------
+    ValueError
+        If `name` is not a function template, `template_args` names a
+        parameter it does not have, or a parameter is neither deduced, given
+        nor defaulted.
+
+    Examples
+    --------
+    >>> scale = xp.kernels.CudaKernelTemplate('''
+    ... template <typename Real>
+    ... __global__ void scale(Real* x, Real a, int n) {
+    ...     int i = blockIdx.x * blockDim.x + threadIdx.x;
+    ...     if (i < n) x[i] *= a;
+    ... }''', "scale")
+    >>> scale.deduced
+    {'Real': 'x'}
+    >>> scale.instantiate(Real=np.float32).expression
+    'scale<float>'
+    >>> scale(cp.ones(4, dtype=np.float32), 2.0, 4)  # doctest: +SKIP
+    """
+
+    def __init__(
+        self,
+        source: str,
+        name: str,
+        *,
+        template_args: Mapping[str, Any] | None = None,
+        block_size: int | Sequence[int] = 128,
+        n_threads_from: Callable[[tuple[Any, ...]], Any] | str | None = "auto",
+        debug: bool | None = None,
+        check_finite: bool = False,
+        **kernel_options: Any,
+    ) -> None:
+        self._instances: dict[tuple[np.dtype, ...], CudaKernel] = {}
+        self._init_launch(block_size, n_threads_from, debug)
+        self._check_finite = bool(check_finite)
+        self._source = source
+        self._name = name
+        self._kernel_options = kernel_options
+        template, params = _find_global(_strip_comments(source), name)
+        if template is None:
+            raise ValueError(
+                f"{name!r} is not a function template: use CudaKernel instead",
+            )
+        self._template = _template_parameters(template)
+        names = [p.name for p in self._template]
+        fixed = dict(template_args or {})
+        unknown = sorted(set(fixed) - set(names))
+        if unknown:
+            raise ValueError(
+                f"{name!r} has no template parameter {', '.join(unknown)}; "
+                f"its parameters are {', '.join(names)}",
+            )
+        self._fixed = fixed
+        parameters = [p for p in _split_top_level(params) if p.strip()]
+        self._parameter_names = tuple(_parameter_name(p) for p in parameters)
+        self._deduced: dict[str, int] = {}
+        for param in self._template:
+            if not param.is_type or param.name in fixed:
+                continue
+            index = next(
+                (i for i, p in enumerate(parameters) if _deduced_from(p, param.name)),
+                None,
+            )
+            if index is not None:
+                self._deduced[param.name] = index
+        missing = [
+            p.name
+            for p in self._template
+            if p.name not in fixed and p.name not in self._deduced and p.default is None
+        ]
+        if missing:
+            raise ValueError(
+                f"cannot deduce the template parameter {', '.join(missing)} of "
+                f"{name!r} from an array argument; pass it in template_args",
+            )
+
+    @classmethod
+    def from_file(
+        cls,
+        path: str | Path,
+        name: str | None = None,
+        *,
+        suffix: str | None = None,
+        **kwargs: Any,
+    ) -> CudaKernelTemplate:
+        """Create a kernel template from a CUDA source file.
+
+        The kernel is found as in :meth:`CudaKernel.from_file`.
+
+        Parameters
+        ----------
+        path : str or Path
+            Path of the CUDA source file.
+        name : str, optional
+            Name of the kernel function template; by default found from the file.
+        suffix : str, optional
+            Strip exactly this file name suffix to get the default name.
+        **kwargs
+            Passed on to :class:`CudaKernelTemplate`. The file's directory is
+            added to `include_dirs` and is the `source_dir`.
+
+        Returns
+        -------
+        CudaKernelTemplate
+            The kernel template.
+
+        Examples
+        --------
+        >>> push = xp.kernels.CudaKernelTemplate.from_file("push/push_cuda.cu")  # doctest: +SKIP
+        """
+        path = Path(path)
+        source = path.read_text()
+        if name is None:
+            name = _kernel_name_from_file(path.name, source, suffix)
+        include_dirs = (path.parent, *kwargs.pop("include_dirs", ()))
+        kwargs.setdefault("source_dir", path.parent)
+        return cls(source, name, include_dirs=include_dirs, **kwargs)
+
+    @property
+    def name(self) -> str:
+        """Name of the kernel function template."""
+        return self._name
+
+    @property
+    def source(self) -> str:
+        """The CUDA source code."""
+        return self._source
+
+    @property
+    def template_parameters(self) -> tuple[str, ...]:
+        """The names of the template parameters, in order."""
+        return tuple(p.name for p in self._template)
+
+    @property
+    def deduced(self) -> dict[str, str]:
+        """The deduced type parameters and the kernel parameter each is read from."""
+        return {t: self._parameter_names[i] for t, i in self._deduced.items()}
+
+    @property
+    def parameter_names(self) -> tuple[str, ...]:
+        """The names of the kernel parameters, in order."""
+        return self._parameter_names
+
+    @property
+    def instances(self) -> dict[tuple[np.dtype, ...], CudaKernel]:
+        """The instantiations created so far, by the dtypes of the deduced parameters."""
+        return dict(self._instances)
+
+    @property
+    def is_compiled(self) -> bool:
+        """Whether there are instantiations and all of them are compiled."""
+        return bool(self._instances) and all(
+            k.is_compiled for k in self._instances.values()
+        )
+
+    @property
+    def check_finite(self) -> bool:
+        """Whether every launch checks the arrays for NaN and inf; settable."""
+        return self._check_finite
+
+    @check_finite.setter
+    def check_finite(self, value: bool) -> None:
+        self._check_finite = bool(value)
+        for kernel in self._instances.values():
+            kernel.check_finite = value
+
+    @_LaunchConfig.n_threads_from.setter
+    def n_threads_from(
+        self,
+        value: Callable[[tuple[Any, ...]], Any] | str | None,
+    ) -> None:
+        _LaunchConfig.n_threads_from.fset(self, value)
+        self._n_threads_spec = value
+        for kernel in self._instances.values():
+            kernel.n_threads_from = value
+
+    def _instance(self, key: tuple[np.dtype, ...]) -> CudaKernel:
+        kernel = self._instances.get(key)
+        if kernel is None:
+            deduced = dict(zip(self._deduced, key))
+            args = [
+                self._fixed[p.name]
+                if p.name in self._fixed
+                else deduced.get(p.name, p.default)
+                for p in self._template
+            ]
+            kernel = CudaKernel(
+                self._source,
+                self._name,
+                template_args=args,
+                block_size=self.block_size,
+                n_threads_from=self._n_threads_spec,
+                debug=self._debug,
+                check_finite=self._check_finite,
+                **self._kernel_options,
+            )
+            self._instances[key] = kernel
+        return kernel
+
+    def instantiate(self, **types: Any) -> CudaKernel:
+        """Return the instantiation for the given deduced type parameters.
+
+        Parameters
+        ----------
+        **types
+            A dtype or C type for each deduced type parameter
+            (:attr:`deduced`), by name.
+
+        Returns
+        -------
+        CudaKernel
+            The instantiation, created on first use.
+
+        Raises
+        ------
+        TypeError
+            If a deduced parameter is missing or an unknown one is given.
+        """
+        if set(types) != set(self._deduced):
+            raise TypeError(
+                f"{self._name}: pass exactly the deduced type parameters "
+                f"({', '.join(self._deduced)}), got ({', '.join(types)})",
+            )
+        key = tuple(np.dtype(types[t]) for t in self._deduced)
+        return self._instance(key)
+
+    def kernel_for(self, *args: Any) -> CudaKernel:
+        """Return the instantiation a call with `args` launches.
+
+        Parameters
+        ----------
+        *args
+            The kernel arguments, as for a call.
+
+        Returns
+        -------
+        CudaKernel
+            The instantiation for the dtypes of the arrays the type
+            parameters are deduced from, created on first use.
+
+        Raises
+        ------
+        TypeError
+            If there are too few arguments, or an argument a type parameter
+            is deduced from has no dtype.
+        """
+        values: list[Any] = []
+        for arg in args:
+            cuda_args = getattr(arg, "__cuda_args__", None)
+            if cuda_args is not None:
+                values.extend(cuda_args())
+            else:
+                values.append(arg)
+        if len(values) != len(self._parameter_names):
+            raise TypeError(
+                f"{self._name}() takes {len(self._parameter_names)} arguments after "
+                f"flattening argument objects, got {len(values)}",
+            )
+        key = []
+        for type_name, index in self._deduced.items():
+            dtype = getattr(values[index], "dtype", None)
+            if dtype is None:
+                raise TypeError(
+                    f"{self._name}: argument {index} "
+                    f"({self._parameter_names[index]}) must be an array, to deduce "
+                    f"{type_name} from its dtype; got {type(values[index]).__name__}",
+                )
+            key.append(np.dtype(dtype))
+        return self._instance(tuple(key))
+
+    def compile(self, *, log_stream: Any = None) -> None:
+        """Compile the instantiations created so far, else the float64 one.
+
+        Parameters
+        ----------
+        log_stream : file-like, optional
+            Passed on to :meth:`CudaKernel.compile`.
+        """
+        kernels = list(self._instances.values()) or [
+            self.instantiate(**dict.fromkeys(self._deduced, np.float64)),
+        ]
+        for kernel in kernels:
+            kernel.compile(log_stream=log_stream)
+
+    def bind(
+        self,
+        *args: Any,
+        n_threads: int | Sequence[int] | None = None,
+        grid: int | Sequence[int] | None = None,
+        block: int | Sequence[int] | None = None,
+        shared_mem: int = 0,
+    ) -> BoundLaunch:
+        """Fix the arguments and launch size of repeated launches.
+
+        As :meth:`CudaKernel.bind` on the instantiation for `args`.
+
+        Parameters
+        ----------
+        *args
+            Kernel arguments, as for a call.
+        n_threads : int or sequence of int, optional
+            Number of threads, as for a call.
+        grid : int or sequence of int, optional
+            Number of blocks, instead of `n_threads`.
+        block : int or sequence of int, optional
+            Block shape, instead of :attr:`block_size`.
+        shared_mem : int, optional
+            Dynamic shared memory per block in bytes.
+
+        Returns
+        -------
+        BoundLaunch
+            Launches with ``launch()`` or ``launch(stream=...)``.
+        """
+        return self.kernel_for(*args).bind(
+            *args,
+            n_threads=n_threads,
+            grid=grid,
+            block=block,
+            shared_mem=shared_mem,
+        )
+
+    def __call__(
+        self,
+        *args: Any,
+        n_threads: int | Sequence[int] | None = None,
+        grid: int | Sequence[int] | None = None,
+        block: int | Sequence[int] | None = None,
+        shared_mem: int = 0,
+        stream: Any = None,
+    ) -> None:
+        """Launch the instantiation for the dtypes of `args`.
+
+        As :meth:`CudaKernel.__call__`; the instantiation is created and
+        compiled at its first launch.
+
+        Parameters
+        ----------
+        *args
+            Kernel arguments.
+        n_threads : int or sequence of int, optional
+            Number of threads in 1 to 3 dimensions.
+        grid : int or sequence of int, optional
+            Number of blocks, instead of `n_threads`.
+        block : int or sequence of int, optional
+            Block shape for this call, instead of :attr:`block_size`.
+        shared_mem : int, optional
+            Dynamic shared memory per block in bytes.
+        stream : cupy.cuda.Stream, optional
+            Stream to launch on; the current stream by default.
+        """
+        self.kernel_for(*args)(
+            *args,
+            n_threads=n_threads,
+            grid=grid,
+            block=block,
+            shared_mem=shared_mem,
+            stream=stream,
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"CudaKernelTemplate(name={self._name!r}, "
+            f"deduced={self.deduced}, instances={len(self._instances)})"
+        )
+
+
+def cuda_kernel_from_file(
+    path: str | Path,
+    name: str | None = None,
+    **kwargs: Any,
+) -> CudaKernel | CudaKernelTemplate:
+    """Create a kernel from a CUDA source file: a template if the function is one.
+
+    Parameters
+    ----------
+    path : str or Path
+        Path of the CUDA source file.
+    name : str, optional
+        Name of the kernel function; by default found from the file.
+    **kwargs
+        Passed on to :meth:`CudaKernel.from_file` or
+        :meth:`CudaKernelTemplate.from_file`.
+
+    Returns
+    -------
+    CudaKernel or CudaKernelTemplate
+        A :class:`CudaKernelTemplate` if the function is a template and
+        `template_args` is not a sequence (a fixed instantiation), else a
+        :class:`CudaKernel`.
+
+    Examples
+    --------
+    >>> push = xp.cuda.cuda_kernel_from_file("push/push_cuda.cu")  # doctest: +SKIP
+    """
+    path = Path(path)
+    source = path.read_text()
+    if name is None:
+        name = _kernel_name_from_file(path.name, source, kwargs.get("suffix"))
+    template_args = kwargs.get("template_args")
+    template, _ = _find_global(_strip_comments(source), name)
+    if template is not None and (
+        template_args is None or isinstance(template_args, Mapping)
+    ):
+        return CudaKernelTemplate.from_file(path, name, **kwargs)
+    return CudaKernel.from_file(path, name, **kwargs)

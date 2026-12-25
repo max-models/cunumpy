@@ -337,6 +337,36 @@ def _wrap_callable(f, strict, name, first_is_data=False):
     return w
 
 
+_INT_AT = ("int32", "int64", "uint32", "uint64")
+# the ufuncs with an ``at`` in CuPy and the dtypes it takes
+_AT = {
+    "add": (*_INT_AT, "float16", "float32", "float64"),
+    "subtract": ("int32", "uint32"),
+    "bitwise_and": _INT_AT,
+    "bitwise_or": _INT_AT,
+    "bitwise_xor": _INT_AT,
+}
+
+
+def _ufunc_at(f):
+    """``cupy.<ufunc>.at``: like NumPy's, for the ufuncs and dtypes CuPy supports."""
+    name = f.__name__
+
+    def at(a, indices, b=None):
+        if name not in _AT:
+            raise NotImplementedError(f"`cupy_{name}.at` is not supported yet")
+        if not isinstance(a, ndarray):
+            raise _err(a, f" as array argument of cupy.{name}.at")
+        if a.dtype.name not in _AT[name]:
+            raise TypeError(
+                f"cupy.{name}.at only supports {', '.join(_AT[name])} as data type",
+            )
+        # CuPy copies host values and casts them to the dtype of `a`
+        f.at(a._a, _unwrap(indices), _np.asarray(_unwrap(b)).astype(a.dtype))
+
+    return at
+
+
 def _module_attr(name, src=_np, prefix="cupy"):
     attr = getattr(src, name)
     if isinstance(attr, (type, _np.dtype)) or not callable(attr):
@@ -347,12 +377,15 @@ def _module_attr(name, src=_np, prefix="cupy"):
         return _wrap_callable(attr, strict=False, name=f"{prefix}.{name}")
     if name in _SEQUENCE:
         return _wrap_callable(attr, strict=True, name=f"{prefix}.{name}")
-    return _wrap_callable(
+    wrapped = _wrap_callable(
         attr,
         strict=True,
         name=f"{prefix}.{name}",
         first_is_data=True,
     )
+    if src is _np and isinstance(attr, _np.ufunc):
+        wrapped.at = _ufunc_at(attr)
+    return wrapped
 
 
 def asarray(a, dtype=None, order=None, **kwargs):

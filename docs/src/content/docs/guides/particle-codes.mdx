@@ -57,6 +57,9 @@ positions, buffers[2] = positions_sorted, positions  # swap for the next step
 velocities, buffers[3] = velocities_sorted, velocities
 ```
 
+On the host, int64 keys use a compiled stable radix argsort (two 16-bit passes for spans
+up to 32 bits); the NumPy LSD sort remains the fallback without a C++ compiler.
+
 For a tree code, or for better locality in 2D and 3D, sort by Morton key
 (`xp.algorithms.morton_keys`, see [CUDA headers](/cunumpy/kernels/cuda-headers/) for
 the key layout and the kernel version) instead of by cell: the markers of every
