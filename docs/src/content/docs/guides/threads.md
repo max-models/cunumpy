@@ -130,6 +130,18 @@ xp.threads.openmp_threads()  # what the next region gets
   thread after the first step missed `libgomp`, loaded at the second, and the
   step took twice as long as with `OMP_NUM_THREADS=1`.
 
+`sort_by_key` decides by itself: its compiled radix sort uses the threads from
+200,000 int64 keys on, when the digit counts of all threads together are small
+next to the keys, and one thread otherwise.
+
+## Forked processes
+
+The threads of `libgomp` do not survive a `fork`: once a compiled kernel has run
+on several threads, a parallel region in a forked child waits forever. The sort of
+`sort_by_key` runs on one thread in a forked child. For other threaded kernels start
+the children with `multiprocessing.get_context("spawn")`, or set
+`OMP_NUM_THREADS=1` before the parent runs its first kernel.
+
 ## Idle threads: `GOMP_SPINCOUNT`
 
 GCC's `libgomp`, which runs the compiled kernels, lets its threads spin for

@@ -366,8 +366,36 @@ def test_the_default_radix_argsort_is_the_compiled_one():
 
 
 THREADED_SORT = r"""
+import multiprocessing
+import os
+import sys
+
 import numpy as np
 from cunumpy._kernels_src.radix_argsort import kernel
+
+
+def threads_alive():
+    return len(os.listdir("/proc/self/task")) if sys.platform == "linux" else 0
+
+
+def sort(n, high):
+    keys = np.random.default_rng(1).integers(0, high, n)
+    order = np.empty(n, dtype=np.int64)
+    kernel(keys, order)
+    np.testing.assert_array_equal(order, np.argsort(keys, kind="stable"))
+
+
+started = int(sys.argv[1])  # by the first sort with enough keys
+before = threads_alive()
+sort(199_999, 1000)
+assert threads_alive() == before, "threads for too few keys"
+sort(200_000, 1000)
+if sys.platform == "linux":
+    assert threads_alive() == before + started
+    child = multiprocessing.get_context("fork").Process(target=sort, args=(300_000, 1000))
+    child.start()
+    child.join(60)
+    assert child.exitcode == 0, "a forked child does not finish"
 
 rng = np.random.default_rng(4)
 top = np.iinfo(np.int64)
@@ -392,7 +420,7 @@ print("ok", kernel.selected())
 """
 
 
-@pytest.mark.parametrize("threads", ["no OpenMP", "1", "2", "3", "4"])
+@pytest.mark.parametrize("threads", ["no OpenMP", "1", "2", "3", "4", "4 of 40"])
 def test_the_radix_argsort_gives_the_stable_order_at_every_thread_count(threads):
     if emulation_compiler() is None:
         pytest.skip("no C++ compiler")
@@ -400,13 +428,13 @@ def test_the_radix_argsort_gives_the_stable_order_at_every_thread_count(threads)
     if threads == "no OpenMP":
         env["CUNUMPY_OPENMP"] = "0"
     else:
-        env |= {
-            "CUNUMPY_OPENMP": "1",
-            "OMP_NUM_THREADS": threads,
-            "OMP_DYNAMIC": "false",
-        }
+        env |= {"CUNUMPY_OPENMP": "1", "OMP_DYNAMIC": "false"}
+        env["OMP_NUM_THREADS"] = threads.split()[-1]
+        if "of" in threads:  # a smaller team than asked for
+            env["OMP_THREAD_LIMIT"] = threads.split()[0]
+    started = 0 if threads == "no OpenMP" else int(threads.split()[0]) - 1
     result = subprocess.run(
-        [sys.executable, "-c", THREADED_SORT],
+        [sys.executable, "-c", THREADED_SORT, str(started)],
         check=False,
         env=env,
         capture_output=True,
