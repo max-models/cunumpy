@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The compiled radix argsort behind the host `sort_by_key` runs on all OpenMP threads
+  (`OMP_NUM_THREADS`) from 200,000 int64 keys on, for spans up to 32 bits, with the same
+  order at every thread count; smaller arrays, wider spans and one thread keep the serial
+  passes.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added

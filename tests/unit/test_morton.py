@@ -1,5 +1,8 @@
 """Tests for Morton keys (host functions and cunumpy/morton.cuh) and sort_by_key."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -360,3 +363,55 @@ def test_the_default_radix_argsort_is_the_compiled_one():
     if emulation_compiler() is None:
         pytest.skip("no C++ compiler")
     assert kernel.selected() == "cpp"
+
+
+THREADED_SORT = r"""
+import numpy as np
+from cunumpy._kernels_src.radix_argsort import kernel
+
+rng = np.random.default_rng(4)
+top = np.iinfo(np.int64)
+for n in (0, 1, 7, 199_999, 200_000, 200_001, 300_007):
+    ranges = [(3, 4), (-9, 9), (0, 65536), (0, 65537), (-(2**19), 2**19)]
+    ranges += [(-5, 2**32 - 5), (0, 2**32 + 1), (top.min, top.max)]
+    for low, high in ranges:
+        keys = rng.integers(low, high, n, dtype=np.int64)
+        if n > 1:
+            keys[0], keys[-1] = high - 1, low  # the whole span
+        expected = np.argsort(keys, kind="stable")
+        for _ in range(3):
+            order = np.full(n, -1, dtype=np.int64)
+            kernel(keys, order)
+            np.testing.assert_array_equal(order, expected, err_msg=str((n, low, high)))
+    near = np.sort(rng.integers(0, 2**20, n))
+    near[: n // 5] = near[: n // 5][::-1].copy()
+    order = np.full(n, -1, dtype=np.int64)
+    kernel(near, order)
+    np.testing.assert_array_equal(order, np.argsort(near, kind="stable"))
+print("ok", kernel.selected())
+"""
+
+
+@pytest.mark.parametrize("threads", ["no OpenMP", "1", "2", "3", "4"])
+def test_the_radix_argsort_gives_the_stable_order_at_every_thread_count(threads):
+    if emulation_compiler() is None:
+        pytest.skip("no C++ compiler")
+    env = dict(os.environ)
+    if threads == "no OpenMP":
+        env["CUNUMPY_OPENMP"] = "0"
+    else:
+        env |= {
+            "CUNUMPY_OPENMP": "1",
+            "OMP_NUM_THREADS": threads,
+            "OMP_DYNAMIC": "false",
+        }
+    result = subprocess.run(
+        [sys.executable, "-c", THREADED_SORT],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["ok", "cpp"]

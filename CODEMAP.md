@@ -49,7 +49,7 @@ src/cunumpy/
   _staging.py, _mirror.py, _device_copies.py   implementations behind memory.py and to_host_async
   _mpi.py              implementations behind mpi.py
   _algorithms.py, _morton.py, _hilbert.py, _philox.py, _random_streams.py   behind algorithms.py and rng.py
-  _kernels_src/radix_argsort/  internal C++ stable radix argsort + NumPy fallback
+  _kernels_src/radix_argsort/  internal C++ stable radix argsort (OpenMP) + NumPy fallback
   _fusion.py           fuse (cupy.fuse on CuPy arrays, plain call otherwise)
   _profiling.py, _profile_tags.py   timed_region, nvtx_range; the opt-in "cunumpy" profiler tag
 tests/unit/            pytest suite (one file per feature), plus kernel fixture modules
