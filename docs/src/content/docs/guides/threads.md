@@ -137,10 +137,11 @@ next to the keys, and one thread otherwise.
 ## Forked processes
 
 The threads of `libgomp` do not survive a `fork`: once a compiled kernel has run
-on several threads, a parallel region in a forked child waits forever. The sort of
-`sort_by_key` runs on one thread in a forked child. For other threaded kernels start
-the children with `multiprocessing.get_context("spawn")`, or set
-`OMP_NUM_THREADS=1` before the parent runs its first kernel.
+on several threads, a parallel region in a forked child would wait forever. So cunumpy
+sets one OpenMP thread in every process forked from Python (`os.fork`,
+`multiprocessing` with `"fork"`), for the kernels of all packages. Do not raise it
+there with `set_openmp_threads`. Children that need threads of their own are started
+with `multiprocessing.get_context("spawn")`.
 
 ## Idle threads: `GOMP_SPINCOUNT`
 

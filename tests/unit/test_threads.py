@@ -7,6 +7,9 @@ logic on synthetic pools, so it does not depend on the machine.
 import ctypes
 import ctypes.util
 import json
+import os
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -14,6 +17,7 @@ import pytest
 
 import cunumpy as xp
 from cunumpy import threads
+from cunumpy.kernel_testing import emulation_compiler
 
 threadpoolctl = pytest.importorskip("threadpoolctl")
 
@@ -464,3 +468,74 @@ def test_the_default_leaves_a_library_the_user_set(monkeypatch):
     assert os.environ["MKL_NUM_THREADS"] == "4"
     # a second call (a child process) sets the same, not the user's
     assert xp._blas_env.set_default_blas_threads() == changed
+
+
+FORK = r"""
+import ctypes
+import multiprocessing
+import sys
+
+import numpy as np
+
+import cunumpy as xp
+from cunumpy._kernels_src.radix_argsort import kernel
+
+
+def sort():
+    keys = np.random.default_rng(0).integers(0, 1000, 300_000)
+    order = np.empty(keys.size, dtype=np.int64)
+    kernel(keys, order)
+    np.testing.assert_array_equal(order, np.argsort(keys, kind="stable"))
+    assert xp.threads.openmp_threads() == expected
+
+
+def in_child():
+    child = multiprocessing.get_context("fork").Process(target=sort)
+    child.start()
+    child.join(30)
+    exitcode = child.exitcode
+    child.kill()
+    return exitcode
+
+
+expected = 1
+if sys.argv[2] == "other":  # a threaded kernel of the parent, not the child's
+    assert ctypes.CDLL(sys.argv[1]).team() == 3
+else:
+    expected = 3
+    sort()
+    expected = 1
+assert in_child() == 0, "the forked child does not finish"
+assert xp.threads.openmp_threads() == 3, "the fork changed the parent"
+print("ok")
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="forks after libgomp ran")
+@pytest.mark.parametrize("parent", ["same", "other"])
+def test_a_forked_child_runs_kernels_the_parent_did_and_did_not_load(tmp_path, parent):
+    if emulation_compiler() is None:
+        pytest.skip("no C++ compiler")
+    source, library = tmp_path / "team.c", tmp_path / "team.so"
+    source.write_text(
+        "#include <omp.h>\n"
+        "int team(void) {\n"
+        "    int size = 0;\n"
+        "#pragma omp parallel\n"
+        "#pragma omp single\n"
+        "    size = omp_get_num_threads();\n"
+        "    return size;\n"
+        "}\n"
+    )
+    build = ["cc", "-fopenmp", "-shared", "-fPIC", str(source), "-o", str(library)]
+    subprocess.run(build, check=True)
+    env = os.environ | {"OMP_NUM_THREADS": "3", "CUNUMPY_OPENMP": "1"}
+    result = subprocess.run(
+        [sys.executable, "-c", FORK, str(library), parent],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.stdout.split() == ["ok"], result.stderr

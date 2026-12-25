@@ -453,6 +453,20 @@ def set_openmp_threads(num_threads: int) -> int | None:
     return previous
 
 
+def _one_thread_after_fork() -> None:
+    """Keep the kernels of a forked child on one thread.
+
+    The threads of GCC's libgomp do not survive a fork, and a parallel region of the
+    child would wait for them forever. A runtime that the parent had not loaded has no
+    threads to lose, and starts its own in the child.
+    """
+    set_openmp_threads(1)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_one_thread_after_fork)
+
+
 def _bound(cores: int, ranks: int) -> bool:
     """Whether the ranks look bound to their own cores: each sees a part of the node."""
     total = os.cpu_count() or cores

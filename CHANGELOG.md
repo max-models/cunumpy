@@ -11,9 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The compiled radix argsort behind the host `sort_by_key` runs on all OpenMP threads
   (`OMP_NUM_THREADS`) from 200,000 int64 keys on, for spans up to 32 bits, with the same
-  order at every thread count. Smaller arrays, wider spans, one thread and forked children
-  keep the serial passes, as do key ranges whose digit tables, one per thread, would be large
+  order at every thread count. Smaller arrays, wider spans and one thread keep the serial
+  passes, as do key ranges whose digit tables, one per thread, would be large
   next to the number of keys.
+
+### Fixed
+
+- A forked process (`multiprocessing` with `"fork"`, `os.fork`) runs its compiled kernels on
+  one OpenMP thread. It used to wait forever at the first parallel region when the parent had
+  run a threaded kernel.
 
 ## [0.8.0] - 2026-12-25
 

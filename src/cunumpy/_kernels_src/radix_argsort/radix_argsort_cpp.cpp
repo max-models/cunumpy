@@ -11,8 +11,7 @@
 // counts the digits of its own contiguous share of the keys, and the places of a digit go
 // to the threads in their order. A stable order is unique, so it is that of one thread.
 // One thread merges the counts, so the threads are used only while their tables together
-// are small next to the keys. A forked child sorts on one thread: libgomp's threads do not
-// survive the fork, and a parallel region would wait for them forever.
+// are small next to the keys.
 
 #include <cstdint>
 #include <cstring>
@@ -20,9 +19,6 @@
 
 #ifdef _OPENMP
 #include <omp.h>
-#endif
-#if defined(__unix__) || defined(__APPLE__)
-#include <unistd.h>
 #endif
 
 namespace {
@@ -33,19 +29,11 @@ constexpr int64_t MIN_PARALLEL = 200000;
 // Keys per entry of the threads' tables that pay for merging them.
 constexpr int64_t KEYS_PER_ENTRY = 4;
 
-#if defined(__unix__) || defined(__APPLE__)
-const pid_t loaded_by = getpid();
-bool forked() { return getpid() != loaded_by; }
-#else
-bool forked() { return false; }
-#endif
-
 int team(int64_t n) {
 #ifdef _OPENMP
-    return n < MIN_PARALLEL || forked() ? 1 : omp_get_max_threads();
+    return n < MIN_PARALLEL ? 1 : omp_get_max_threads();
 #else
     (void)n;
-    (void)forked;
     return 1;
 #endif
 }
