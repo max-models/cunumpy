@@ -395,7 +395,9 @@ if sys.platform == "linux":
     child = multiprocessing.get_context("fork").Process(target=sort, args=(300_000, 1000))
     child.start()
     child.join(60)
-    assert child.exitcode == 0, "a forked child does not finish"
+    exitcode = child.exitcode
+    child.kill()
+    assert exitcode == 0, "a forked child does not finish"
 
 rng = np.random.default_rng(4)
 top = np.iinfo(np.int64)
