@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-25
+
 ### Added
 
 - Host `sort_by_key` sorts int64 keys with a compiled C++ stable radix argsort
@@ -100,8 +102,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@inline` functions, which it does only from top-level modules), keeps only the kernel's
   extension (it contains their code), and puts their sources into the build key, so editing one
   rebuilds the kernel. `PyccelCache.dependencies(module)` lists them in build order.
+- Faster hot paths for particle codes: host segment sums with `np.add.reduceat` (sorted keys)
+  and `np.bincount` (unsorted), up to 10x faster for three components; deterministic CUDA
+  segment sums for sorted keys; `sort_by_key(..., out=...)`; `Kernel.resolve(*args)` and
+  `PyccelKernel.resolve(*args)`, the plain host function of a call for tight loops (0.1 µs
+  instead of 1.2-2 µs per call); `CudaKernel.bind(...)`, a `BoundLaunch` for repeated launches;
+  and CUDA graphs (`capture_graph`).
+- The interop adapters convert nested containers and scalar objectives.
+- The `scope_profiler.opt_in_tags` entry point.
+- `cunumpy.interop.julia` (extra `cunumpy[julia]`, juliacall): `to_julia` / `from_julia`
+  between NumPy arrays and Julia `Array`s that share memory. Julia is column-major, so a
+  C-ordered array arrives with its dimensions reversed and an F-ordered one with the same
+  dimensions; `from_julia(order="C" | "F")` picks the order back. Host arrays only; CuPy to
+  CUDA.jl is planned.
+- `copy=None | True | False` on every interop conversion (as in the array API): `False` raises
+  when the conversion cannot share memory, `True` always copies.
+- `supports_float64(device)` in the JAX, PyTorch and MLX adapters and
+  `cunumpy.interop.jax.enable_x64()`.
 
 ### Changed
+
 - On the NumPy backend `xp.zeros`, `empty`, `ones`, `full`, `arange`, `eye`, `linspace` and the
   `*_like` functions are NumPy's own with NumPy 2, which takes `device=` itself: `xp.zeros(4)`
   costs 95 ns instead of 260. NumPy's versions also accept a positional `dtype`, which CuPy's
@@ -131,47 +151,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (Pyodide), now leaves the kernel on its NumPy or numba version instead of failing the import of
   the package. The parameter names and `outputs="annotations"` come from the new
   `HostImplementations.reference`: the Python version, else the NumPy or numba one.
-
-### Fixed
-
-- The fake CuPy has `ufunc.at` (`xp.add.at`, ...) for the ufuncs and dtypes CuPy supports; it raised
-  an `AttributeError` for all of them.
-- A C or C++ kernel named like a function of the C library (`gamma`) runs on Linux, not that
-  function in its place.
-- `outputs_from_annotations` counted parameters annotated `float32`, `float64`, `int32` or
-  `int64` (scalars) as outputs.
-- The signature of a function template with a defaulted parameter (`typename Compute =
-  double`) was read with the default as the parameter's name; trailing defaulted parameters
-  may now be left out of `template_args`.
-
-### Documentation
-
-- The threads guide and `cunumpy._openmp_env` say what the spinning OpenMP threads cost other thread
-  pools (threaded FFTs and BLAS between kernels), with spin counts from 3 x 10^5 to 10^7 measured on
-  a 513² solve. No smaller count is a middle way, so the default stays 10^7.
-
-## [0.8.0] - 2026-11-16
-
-### Added
-- Faster hot paths for particle codes: host segment sums with `np.add.reduceat` (sorted keys)
-  and `np.bincount` (unsorted), up to 10x faster for three components; deterministic CUDA
-  segment sums for sorted keys; `sort_by_key(..., out=...)`; `Kernel.resolve(*args)` and
-  `PyccelKernel.resolve(*args)`, the plain host function of a call for tight loops (0.1 µs
-  instead of 1.2-2 µs per call); `CudaKernel.bind(...)`, a `BoundLaunch` for repeated launches;
-  and CUDA graphs (`capture_graph`).
-- The interop adapters convert nested containers and scalar objectives.
-- The `scope_profiler.opt_in_tags` entry point.
-- `cunumpy.interop.julia` (extra `cunumpy[julia]`, juliacall): `to_julia` / `from_julia`
-  between NumPy arrays and Julia `Array`s that share memory. Julia is column-major, so a
-  C-ordered array arrives with its dimensions reversed and an F-ordered one with the same
-  dimensions; `from_julia(order="C" | "F")` picks the order back. Host arrays only; CuPy to
-  CUDA.jl is planned.
-- `copy=None | True | False` on every interop conversion (as in the array API): `False` raises
-  when the conversion cannot share memory, `True` always copies.
-- `supports_float64(device)` in the JAX, PyTorch and MLX adapters and
-  `cunumpy.interop.jax.enable_x64()`.
-
-### Changed
 - Interop conversions never change a dtype without being asked: float64 into JAX without
   `jax_enable_x64`, onto an Apple GPU in PyTorch (MPS) or into MLX for the GPU raises a
   `TypeError` with advice instead of becoming float32. MLX keeps float64 for
@@ -187,9 +166,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before, it passed `device` to `mlx.core.array`, which does not take it.
 
 ### Fixed
+
+- The fake CuPy has `ufunc.at` (`xp.add.at`, ...) for the ufuncs and dtypes CuPy supports; it raised
+  an `AttributeError` for all of them.
+- A C or C++ kernel named like a function of the C library (`gamma`) runs on Linux, not that
+  function in its place.
+- `outputs_from_annotations` counted parameters annotated `float32`, `float64`, `int32` or
+  `int64` (scalars) as outputs.
+- The signature of a function template with a defaulted parameter (`typename Compute =
+  double`) was read with the default as the parameter's name; trailing defaulted parameters
+  may now be left out of `template_args`.
 - The fake `cupy.random` no longer answers dunder names (`__file__`, ...) with a wrapped NumPy
   function, which broke module introspection: importing astropy after cunumpy failed under
   `CUNUMPY_FAKE_CUPY`.
+
+### Documentation
+
+- The threads guide and `cunumpy._openmp_env` say what the spinning OpenMP threads cost other thread
+  pools (threaded FFTs and BLAS between kernels), with spin counts from 3 x 10^5 to 10^7 measured on
+  a 513² solve. No smaller count is a middle way, so the default stays 10^7.
 
 ## [0.7.2] - 2026-10-27
 
