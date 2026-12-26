@@ -608,6 +608,8 @@ def sort_by_key(
     radix sort; on NumPy, integer keys of more than 4096 entries get an LSD
     radix sort too (one stable ``uint16`` argsort per 16-bit digit the key range
     needs), about ten times faster than NumPy's stable sort of 64-bit integers.
+    With a C++ compiler the radix sort is compiled and, from 200,000 int64 keys
+    on, uses the OpenMP threads (``OMP_NUM_THREADS``), with the same result.
     On NumPy, a 2-D array sorted along its last axis (component-major markers) is
     gathered row by row, about twice as fast as ``take`` along that axis.
 
