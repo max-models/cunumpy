@@ -8,6 +8,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -560,3 +562,34 @@ def test_the_repair_leaves_another_pyccel_alone(tmp_path):
     other = "int nothing_to_repair;\n"
     assert _run_with_a_fake_pyccel(tmp_path / "other", other) == other
     assert _run_with_a_fake_pyccel(tmp_path / "moved", leak, installer=False) == leak
+
+
+def test_the_repair_is_in_the_key(make_module, monkeypatch, cache):
+    pytest.importorskip("pyccel")
+    module = make_module()
+    before = cache.build_key(module)
+    changed = _pyccel_cache._RUN_PYCCEL + "# another repair"
+    monkeypatch.setattr(_pyccel_cache, "_RUN_PYCCEL", changed)
+    assert cache.build_key(module) != before
+
+
+def test_two_builds_at_the_same_time(make_module, cache, monkeypatch):
+    """Both start before either is stored: one build stays, and both callers get it."""
+    pytest.importorskip("pyccel")
+    module = make_module(GENERIC)
+    run = _pyccel_cache.PyccelCache._run_pyccel
+    together = threading.Barrier(2, timeout=60)
+
+    def run_together(*args):
+        together.wait()
+        run(*args)
+
+    monkeypatch.setattr(cache, "_run_pyccel", run_together)
+    with ThreadPoolExecutor(2) as pool:
+        waiting = [pool.submit(cache.compile, module) for _ in range(2)]
+        built = [future.result() for future in waiting]
+    for extension in built:
+        a = np.zeros(3)
+        extension.add_first(a, np.ones((2, 2)))
+        assert a[0] == 1.0
+    assert len(list(cache.cache_root().iterdir())) == 1

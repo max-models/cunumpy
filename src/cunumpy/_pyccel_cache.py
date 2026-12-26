@@ -45,9 +45,8 @@ from cunumpy._profile_tags import _PROFILE_TAGS
 from cunumpy._pyccel_options import GLOBAL_ARGS_ENV, PyccelOptions, args_from_env
 
 #: Bumped when the layout of a cached build changes (it was an ``epyccel``
-#: folder before the ``pyccel compile`` command line was used; 2: built with
-#: `_RUN_PYCCEL`). Part of the key.
-_LAYOUT = "pyccel-cli-2"
+#: folder before the ``pyccel compile`` command line was used). Part of the key.
+_LAYOUT = "pyccel-cli-1"
 
 #: Top-level modules whose imports are never built with a kernel: the standard
 #: library, NumPy and Pyccel (Pyccel knows them).
@@ -249,7 +248,7 @@ _RUN_PYCCEL = r"""
 import re, sys
 from pathlib import Path
 
-sys.path.pop(0)  # the folder of the build
+sys.path.pop(0)  # `python -c` puts the current folder, that of the build, first
 from pyccel.commands.console import pyccel_command
 
 LEAK = re.compile(
@@ -507,7 +506,7 @@ class PyccelCache:
         The module's own source, every option of the build that changes it
         (:meth:`PyccelOptions.key_parts <cunumpy.kernels.PyccelOptions.key_parts>`:
         language, compiler and its version, flags, debug, include and library
-        options, MPI, OpenMP), the Pyccel,
+        options, MPI, OpenMP), the repair of Pyccel's C code, the Pyccel,
         NumPy and Python versions and the platform, and the names and sources of
         the modules built with it (:meth:`dependencies`), so editing one of them
         rebuilds the kernel.
@@ -538,6 +537,7 @@ class PyccelCache:
         for part in (
             inspect.getsource(module),
             _LAYOUT,
+            _RUN_PYCCEL,
             *options.key_parts(),
             _pyccel_version(),
             f"numpy={_numpy_version()}",
