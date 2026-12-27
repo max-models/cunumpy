@@ -3,8 +3,8 @@ name: Pyodide
 on:
   push:
     branches: [main, devel]
+  # any base: a stacked pull request targets the branch below it
   pull_request:
-    branches: [main, devel]
 
 # Runs that do not target main take the max-models packages from their devel branches
 # (requirements-devel.txt, built with pip because uv has no `pip wheel`); micropip cannot install from git, so they reach Pyodide as wheels.
@@ -41,3 +41,20 @@ jobs:
         run: npm ci --prefix tests/pyodide
       - name: Run portable tests against the wheel in Pyodide
         run: node tests/pyodide/run.mjs dist/cunumpy-*-py3-none-any.whl $(ls devel-wheels/*.whl 2>/dev/null)
+
+  # The one check that a PR into devel requires: it fails unless every job above passed.
+  pyodide-ok:
+    if: always()
+    needs: [wheel-test]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check that every job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          MAY_SKIP: ""
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e --arg skip "$MAY_SKIP" 'all(to_entries[];
+            .value.result == "success"
+            or (.value.result == "skipped" and (.key | IN($skip | split(" ")[]))))' > /dev/null
