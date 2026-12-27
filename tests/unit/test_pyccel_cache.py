@@ -5,10 +5,15 @@ import importlib.metadata
 import importlib.util
 import os
 import stat
+import subprocess
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
+import numpy as np
 import pytest
 
 import cunumpy as xp
@@ -455,3 +460,136 @@ def test_the_rewritten_imports_keep_the_line_numbers(dependency_package):
         "from kdeps__base import scale",
         "x = 1",
     ]
+
+
+GENERIC = """
+from typing import TypeVar
+
+S = TypeVar("S", "float32", "float64")
+
+def add_first(a: "S[:]", b: "S[:,:]") -> None:
+    a[0] = a[0] + b[0, 0]
+"""
+
+
+def _cwrapper():
+    """The C file of the installed Pyccel that is repaired in each build."""
+    pyccel = pytest.importorskip("pyccel")
+    return Path(pyccel.__file__).parent / "stdlib" / "cwrapper" / "cwrapper.c"
+
+
+@pytest.mark.skipif(
+    sys.implementation.name != "cpython", reason="counts CPython's blocks"
+)
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_a_generic_kernel_keeps_no_memory(make_module, cache, dtype):
+    installed = _cwrapper().read_bytes()
+    kernel = cache.compile(make_module(GENERIC)).add_first
+    a, b = np.zeros(3, dtype=dtype), np.ones((2, 2), dtype=dtype)
+    kernel(a, b)
+    before = sys.getallocatedblocks()
+    for _ in range(1000):
+        kernel(a, b)
+    assert sys.getallocatedblocks() - before < 10
+    assert a[0] == 1001.0
+    # a wrong type still names the types
+    with pytest.raises(TypeError, match="argument a"):
+        kernel(a.astype("int64"), b)
+    assert _cwrapper().read_bytes() == installed
+
+
+def _run_with_a_fake_pyccel(tmp_path, source, installer=True):
+    """Run `_RUN_PYCCEL` with a Pyccel that only installs `source`; return the copy."""
+    package = tmp_path / "site" / "pyccel"
+    for folder in ("commands", "codegen/compiling"):
+        (package / folder).mkdir(parents=True)
+    for folder in (".", "commands", "codegen", "codegen/compiling"):
+        (package / folder / "__init__.py").write_text("")
+    (package / "cwrapper.c").write_text(source)
+    (package / "cwrapper.c").chmod(0o444)  # a read-only installation
+    config = """
+import shutil
+from pathlib import Path
+class Installer:
+    def install_to(self, folder, *args):
+        (folder / "cwrapper").mkdir(parents=True, exist_ok=True)
+        source = Path(__file__).parents[2] / "cwrapper.c"
+        shutil.copy(source, folder / "cwrapper")
+        return "library"
+"""
+    if installer:
+        config = config.replace("class Installer", "class StdlibInstaller")
+    (package / "codegen" / "compiling" / "library_config.py").write_text(config)
+    (package / "commands" / "console.py").write_text(
+        """
+import sys
+from pathlib import Path
+from pyccel.codegen.compiling import library_config as config
+def pyccel_command():
+    kind = getattr(config, "StdlibInstaller", None) or config.Installer
+    assert kind().install_to(Path(sys.argv[1]), {}, 0, None) == "library"
+"""
+    )
+    build = tmp_path / "build"
+    subprocess.run(
+        [sys.executable, "-c", _pyccel_cache._RUN_PYCCEL, str(build)],
+        check=True,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path / "site")},
+    )
+    assert (package / "cwrapper.c").read_text() == source
+    return (build / "cwrapper" / "cwrapper.c").read_text()
+
+
+def test_the_repair_leaves_another_pyccel_alone(tmp_path):
+    """Only the leaking lines are changed, once, and never the installed file."""
+    leak = _cwrapper().read_text()
+    if (
+        "Py_DECREF(current_type_name)" in leak
+        or "Py_XDECREF(current_type_name)" in leak
+    ):
+        pytest.skip("this Pyccel has no leak")
+    repaired = _run_with_a_fake_pyccel(tmp_path / "leak", leak)
+    added = [
+        line.strip() for line in repaired.splitlines() if line not in leak.splitlines()
+    ]
+    assert added == [
+        "Py_XDECREF(current_type_name);",
+        "Py_XDECREF(expected_type_name);",
+    ]
+    again = _run_with_a_fake_pyccel(tmp_path / "fixed", repaired)
+    assert again == repaired
+    other = "int nothing_to_repair;\n"
+    assert _run_with_a_fake_pyccel(tmp_path / "other", other) == other
+    assert _run_with_a_fake_pyccel(tmp_path / "moved", leak, installer=False) == leak
+
+
+def test_the_repair_is_in_the_key(make_module, monkeypatch, cache):
+    pytest.importorskip("pyccel")
+    module = make_module()
+    before = cache.build_key(module)
+    changed = _pyccel_cache._RUN_PYCCEL + "# another repair"
+    monkeypatch.setattr(_pyccel_cache, "_RUN_PYCCEL", changed)
+    assert cache.build_key(module) != before
+
+
+def test_two_builds_at_the_same_time(make_module, cache, monkeypatch):
+    """Both start before either is stored: one build stays, and both callers get it."""
+    pytest.importorskip("pyccel")
+    module = make_module(GENERIC)
+    run = _pyccel_cache.PyccelCache._run_pyccel
+    together = threading.Barrier(2, timeout=60)
+
+    def run_together(*args):
+        together.wait()
+        run(*args)
+
+    monkeypatch.setattr(cache, "_run_pyccel", run_together)
+    with ThreadPoolExecutor(2) as pool:
+        waiting = [pool.submit(cache.compile, module) for _ in range(2)]
+        built = [future.result() for future in waiting]
+    for extension in built:
+        a = np.zeros(3)
+        extension.add_first(a, np.ones((2, 2)))
+        assert a[0] == 1.0
+    assert len(list(cache.cache_root().iterdir())) == 1

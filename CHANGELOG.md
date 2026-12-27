@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Compiled Pyccel kernels no longer keep memory with every call. Pyccel's check of an array's type
+  leaks two strings when it fails, so a kernel generic over `float32` and `float64` lost 2 objects per
+  call and array of the second type (3 to 4 kB per step of a 1D picnic run). `PyccelCache` repairs the
+  copy of that C file in the build folder; cached kernels are built once more.
 - A forked process (`multiprocessing` with `"fork"`, `os.fork`) runs its compiled kernels on
   one OpenMP thread. It used to wait forever at the first parallel region when the parent had
   run a threaded kernel.

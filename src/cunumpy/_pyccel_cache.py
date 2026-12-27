@@ -237,6 +237,52 @@ def _pyccel_version() -> str:
         raise ImportError("pyccel is not installed") from error
 
 
+#: Runs the ``pyccel`` command line with a repair of the C support code that Pyccel
+#: copies into each build folder; its installed files are not written. Up to Pyccel
+#: 2.2.3 (the newest in 2026-12) the check of an array's type never releases the two
+#: strings of its error message. A kernel generic over float32 and float64 tries the
+#: types in turn, so every call leaked 2 objects per array of a later type: gigabytes
+#: in the millions of steps of a long run. A Pyccel without these lines, or with other
+#: internals, runs unchanged.
+_RUN_PYCCEL = r"""
+import re, sys
+from pathlib import Path
+
+sys.path.pop(0)  # `python -c` puts the current folder, that of the build, first
+from pyccel.commands.console import pyccel_command
+
+LEAK = re.compile(
+    r"(PyObject\* current_type_name = PyObject_Str\([^;]*;"
+    r"\s*PyObject\* expected_type_name = PyObject_Str\([^;]*;"
+    r"(?:(?!Py_DECREF|Py_XDECREF|return)[\s\S])*?)(\n\s*)(return error;)"
+)
+RELEASE = r"\1\2Py_XDECREF(current_type_name);\2Py_XDECREF(expected_type_name);\2\3"
+
+
+def install_repaired(self, folder, *args, **kwargs):
+    library = install(self, folder, *args, **kwargs)
+    source = Path(folder) / "cwrapper" / "cwrapper.c"
+    if source.is_file():
+        text = source.read_text(encoding="utf-8")
+        repaired = LEAK.sub(RELEASE, text)
+        if repaired != text:
+            source.chmod(0o644)  # a copy keeps the mode of a read-only installation
+            source.write_text(repaired, encoding="utf-8")
+    return library
+
+
+try:
+    from pyccel.codegen.compiling.library_config import StdlibInstaller
+
+    install = StdlibInstaller.install_to
+    StdlibInstaller.install_to = install_repaired
+except (ImportError, AttributeError):
+    pass
+sys.argv[0] = "pyccel"
+sys.exit(pyccel_command())
+"""
+
+
 def _pyccel_command() -> list[str]:
     """Return the ``pyccel`` executable of the running environment."""
     beside_python = Path(sys.executable).parent / "pyccel"
@@ -460,7 +506,7 @@ class PyccelCache:
         The module's own source, every option of the build that changes it
         (:meth:`PyccelOptions.key_parts <cunumpy.kernels.PyccelOptions.key_parts>`:
         language, compiler and its version, flags, debug, include and library
-        options, MPI, OpenMP), the Pyccel,
+        options, MPI, OpenMP), the repair of Pyccel's C code, the Pyccel,
         NumPy and Python versions and the platform, and the names and sources of
         the modules built with it (:meth:`dependencies`), so editing one of them
         rebuilds the kernel.
@@ -491,6 +537,7 @@ class PyccelCache:
         for part in (
             inspect.getsource(module),
             _LAYOUT,
+            _RUN_PYCCEL,
             *options.key_parts(),
             _pyccel_version(),
             f"numpy={_numpy_version()}",
@@ -508,8 +555,11 @@ class PyccelCache:
         staging: Path,
     ) -> None:
         """Compile `source` into `output` with ``pyccel compile``; raise on failure."""
+        # the key of the build has made sure that this Python has Pyccel
         command = [
-            *_pyccel_command(),
+            sys.executable,
+            "-c",
+            _RUN_PYCCEL,
             "compile",
             str(source),
             "--output",
@@ -523,9 +573,9 @@ class PyccelCache:
             command, capture_output=True, text=True, check=False, cwd=staging
         )
         if result.returncode != 0:
+            shown = " ".join(["pyccel", *command[3:]])
             raise RuntimeError(
-                f"{' '.join(command)} failed ({result.returncode}):\n"
-                f"{result.stdout}{result.stderr}"
+                f"{shown} failed ({result.returncode}):\n{result.stdout}{result.stderr}"
             )
 
     def _build(self, module: ModuleType, options: PyccelOptions, staging: Path) -> Path:
