@@ -1,5 +1,8 @@
 name: Tests
 
+# A pull request into devel and a push to devel test the oldest and the newest Python; a pull request
+# into main, the release and the nightly run of devel every Python.
+
 on:
   push:
     branches:
@@ -7,6 +10,12 @@ on:
   # any base: a stacked pull request targets the branch below it
   pull_request:
   workflow_call:
+  schedule:
+    - cron: "5 2 * * *" # does nothing if devel did not change
+  workflow_dispatch: # everything, on any branch
+
+permissions:
+  contents: read
 
 # Runs that do not target main use the devel branches from [tool.uv.sources]; PRs to main and
 # the release use PyPI versions only.
@@ -14,7 +23,15 @@ env:
   UV_NO_SOURCES: ${{ (github.base_ref || github.ref_name) == 'main' }}
 
 jobs:
+  plan:
+    permissions:
+      actions: read
+      contents: read
+    uses: max-models/template-python/.github/workflows/shared_plan.yml@devel
+
   compiled-fake-cupy:
+    needs: plan
+    if: needs.plan.outputs.level != 'none'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -35,6 +52,8 @@ jobs:
         run: uv run pytest -q tests/unit/test_pyccel_kernel.py tests/unit/test_cupy.py
 
   interop:
+    needs: plan
+    if: needs.plan.outputs.level != 'none'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -50,12 +69,14 @@ jobs:
           tests/unit/test_interop_frameworks.py tests/unit/test_interop_trees.py
 
   build:
+    needs: plan
+    if: needs.plan.outputs.level != 'none'
     runs-on: ubuntu-latest
 
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ${{ fromJSON(needs.plan.outputs.level == 'light' && '["3.10", "3.14"]' || '["3.10", "3.11", "3.12", "3.13", "3.14"]') }}
 
     steps:
       # Checkout the repository
@@ -101,16 +122,27 @@ jobs:
   # The one check that a PR into devel requires: it fails unless every job above passed.
   tests-ok:
     if: always()
-    needs: [compiled-fake-cupy, interop, build, no-direct-references]
+    needs: [plan, compiled-fake-cupy, interop, build, no-direct-references]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - name: Check that every job passed
         env:
           RESULTS: ${{ toJSON(needs) }}
-          MAY_SKIP: "no-direct-references"
+          MAY_SKIP: no-direct-references ${{ needs.plan.outputs.level == 'none' && 'compiled-fake-cupy interop build' || '' }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "$RESULTS" | jq -e --arg skip "$MAY_SKIP" 'all(to_entries[];
             .value.result == "success"
             or (.value.result == "skipped" and (.key | IN($skip | split(" ")[]))))' > /dev/null
+
+  # An issue when the full tests of devel fail, closed when they pass again.
+  report:
+    if: always() && github.event_name != 'pull_request' && !contains(fromJSON('["light", "none"]'), needs.plan.outputs.level)
+    needs: [plan, compiled-fake-cupy, interop, build, no-direct-references]
+    permissions:
+      actions: read
+      issues: write
+    uses: max-models/template-python/.github/workflows/shared_failure_issue.yml@devel
+    with:
+      results: ${{ toJSON(needs) }}
