@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI: a pull request into `devel` tests Python 3.10 and 3.14 on Linux and 3.13 on macOS. The other
+  Pythons and the GPU tests on GitLab run every night on `devel` and on pull requests into `main`. A
+  failure of a nightly run opens an issue.
 - The compiled radix argsort behind the host `sort_by_key` runs on all OpenMP threads
   (`OMP_NUM_THREADS`) from 200,000 int64 keys on, for spans up to 32 bits, with the same
   order at every thread count. Smaller arrays, wider spans and one thread keep the serial

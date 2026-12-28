@@ -7,9 +7,13 @@ on:
 
 jobs:
   # The local reusable workflow checks out this push's commit, so publishing cannot race the
-  # CPU tests. The GPU tests run on devel and on pull requests (gpu_ci_trigger.yml), not here:
+  # CPU tests. The GPU tests run on devel at night and on pull requests into main (gpu_ci_trigger.yml), not here:
   # they are slow and need the GitLab runner, which a release should not wait for.
   cpu-tests:
+    permissions:
+      actions: read # shared_plan.yml
+      contents: read
+      issues: write # the report
     uses: ./.github/workflows/testing.yml
 
   build-and-publish:
