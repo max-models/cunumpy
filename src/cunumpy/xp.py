@@ -15,13 +15,13 @@ import sys
 import warnings
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from importlib.metadata import PackageNotFoundError, version
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal
 
 import array_api_compat
-import array_api_compat.numpy as np
 import numpy
+
+from cunumpy._numpy_compat import np
 
 #: The exact type of a host array; a fast path checks ``type(a) is _NDARRAY`` before
 #: the slower ``array_api_compat`` tests (subclasses take the full path).
@@ -403,6 +403,8 @@ def backend_info() -> dict[str, Any]:
     'numpy'
     """
     versions = {}
+    from importlib.metadata import PackageNotFoundError, version
+
     for package in ("cunumpy", "numpy", "array-api-compat"):
         try:
             versions[package] = version(package)

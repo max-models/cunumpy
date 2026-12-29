@@ -11,10 +11,10 @@ from contextlib import ExitStack, contextmanager
 from typing import Any
 
 import array_api_compat
-import array_api_compat.numpy as np
 import scope_profiler as sp
 from maybempi import get_mpi
 
+from cunumpy._numpy_compat import np
 from cunumpy._profile_tags import _PROFILE_TAGS
 from cunumpy._transfers import _ACTIVE as _COUNTERS
 from cunumpy._transfers import _describe, _nbytes, _record, _record_sync

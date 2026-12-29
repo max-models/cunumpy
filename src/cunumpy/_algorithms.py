@@ -6,10 +6,10 @@ import math
 import operator
 from typing import Any
 
-import array_api_compat.numpy as np
 import scope_profiler as sp
 
 from cunumpy import _fake_cupy
+from cunumpy._numpy_compat import np
 from cunumpy._profile_tags import _PROFILE_TAGS
 from cunumpy.xp import assert_same_backend, get_array_backend, get_array_module
 

@@ -176,3 +176,61 @@ def test_listener_runs_only_when_the_module_changes():
         assert len(calls) == 1
     finally:
         xp.xp.array_backend._listeners.remove(calls.append)
+
+
+def _run_python(code, **env):
+    env = {**os.environ, "CUNUMPY_BACKEND": "numpy", **env}
+    subprocess.run([sys.executable, "-c", code], check=True, env=env, timeout=120)
+
+
+@numpy_2
+def test_import_leaves_the_late_submodules_unloaded():
+    _run_python(
+        "import sys\n"
+        "import cunumpy as xp\n"
+        "from cunumpy._numpy_compat import LATE_SUBMODULES\n"
+        "import numpy\n"
+        "late = {f'numpy.{name}' for name in LATE_SUBMODULES} | {'unittest'}\n"
+        "late |= {f'cunumpy.{name}' for name in xp._SUBMODULES}\n"
+        "assert not late & set(sys.modules), late & set(sys.modules)\n"
+        "assert not LATE_SUBMODULES & set(vars(numpy))\n"
+        "assert not LATE_SUBMODULES & set(vars(xp.xp.xp))\n"
+        "assert LATE_SUBMODULES | set(xp._SUBMODULES) <= set(dir(xp))\n"
+    )
+
+
+@pytest.mark.parametrize("first", ["cunumpy", "numpy.random._generator, numpy.testing"])
+def test_late_numpy_submodules_are_numpys_own(first):
+    _run_python(
+        f"import {first}\n"
+        "import cunumpy as xp\n"
+        "import numpy.random._generator, numpy.ma.core\n"
+        "import numpy as np\n"
+        "from cunumpy._numpy_compat import LATE_SUBMODULES\n"
+        "for name in LATE_SUBMODULES - {'core'}:\n"
+        "    if hasattr(np, name):\n"
+        "        assert getattr(xp, name) is getattr(np, name), name\n"
+        "        assert getattr(xp.xp.xp, name) is getattr(np, name), name\n"
+        "        assert vars(xp)[name] is getattr(np, name), name\n"
+    )
+
+
+def test_a_late_name_follows_the_backend():
+    _run_python(
+        "import cunumpy as xp\n"
+        "import numpy as np\n"
+        "with xp.use_backend('cupy'):\n"
+        "    pass\n"
+        "assert xp.random is np.random\n"
+        "for _ in range(2):\n"
+        "    with xp.use_backend('cupy'):\n"
+        "        assert xp.random is xp.xp.xp.random is not np.random\n"
+        "    assert xp.random is np.random\n",
+        CUNUMPY_FAKE_CUPY="1",
+    )
+
+
+def test_a_missing_name_raises_after_the_late_lookup():
+    module = xp.get_array_module(np.zeros(1))
+    with pytest.raises(AttributeError, match="no_such_name"):
+        _ = module.no_such_name
