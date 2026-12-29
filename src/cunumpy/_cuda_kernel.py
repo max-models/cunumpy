@@ -75,6 +75,48 @@ def _device_limits(device: int) -> dict[str, Any]:
     return _DEVICE_LIMITS[device]
 
 
+#: Whether RawKernel needs structs passed by value as zero-dimensional arrays
+#: (True) or takes their packed ``np.void`` scalars directly (False); None
+#: until a launch with a struct. CuPy 14 takes the scalars, whose packing is
+#: much faster than a structured array's argument.
+_STRUCTS_AS_ARRAYS: bool | None = None
+
+
+def _struct_arrays(values: tuple[Any, ...]) -> tuple[Any, ...]:
+    """Return ``values`` with every packed struct as a zero-dimensional array."""
+    return tuple(
+        np.asarray(value) if isinstance(value, np.void) else value for value in values
+    )
+
+
+def _raw_launch(
+    raw: Any,
+    grid: Any,
+    block: Any,
+    values: tuple[Any, ...],
+    shared_mem: int = 0,
+) -> tuple[Any, ...]:
+    """Launch ``raw``; return the argument tuple it takes (structs or their arrays)."""
+    global _STRUCTS_AS_ARRAYS
+    if _STRUCTS_AS_ARRAYS is True:
+        values = _struct_arrays(values)
+        raw(grid, block, values, shared_mem=shared_mem)
+        return values
+    had_structs = any(isinstance(value, np.void) for value in values)
+    try:
+        raw(grid, block, values, shared_mem=shared_mem)
+    except TypeError as error:
+        if not had_structs or "Unsupported type" not in str(error):
+            raise
+        _STRUCTS_AS_ARRAYS = True
+        values = _struct_arrays(values)
+        raw(grid, block, values, shared_mem=shared_mem)
+        return values
+    if had_structs:
+        _STRUCTS_AS_ARRAYS = False
+    return values
+
+
 @dataclass
 class _CompiledKernel:
     raw: Any
@@ -767,10 +809,6 @@ class CudaKernel(_LaunchConfig):
         if shared_mem < 0:
             raise ValueError(f"shared_mem must be non-negative, got {shared_mem}")
         values = self.prepare_args(*args)
-        # RawKernel accepts size-one NumPy arrays for structs passed by value,
-        # but not structured NumPy scalars (np.void). Keep their packed bytes
-        # and alignment intact, including array-view pointers and strides.
-        values = tuple(np.asarray(v) if isinstance(v, np.void) else v for v in values)
         if 0 in grid_shape:
             return None
 
@@ -896,7 +934,7 @@ class CudaKernel(_LaunchConfig):
         self._check_stream(stream, device)
         debug = self.debug_active()
         with stream if stream is not None else nullcontext():
-            kernel(grid_shape, block_shape, values, shared_mem=shared_mem)
+            _raw_launch(kernel, grid_shape, block_shape, values, shared_mem)
             if debug or self._check_finite:
                 self._synchronize_after_launch(stream, grid_shape, block_shape)
             if self._check_finite:
@@ -995,11 +1033,13 @@ class BoundLaunch:
                 f"but device {_current_device()} is current",
             )
         if stream is None:
-            raw(grid, block, values, shared_mem=shared_mem)
+            used = _raw_launch(raw, grid, block, values, shared_mem)
         else:
             kernel._check_stream(stream, device)
             with stream:
-                raw(grid, block, values, shared_mem=shared_mem)
+                used = _raw_launch(raw, grid, block, values, shared_mem)
+        if used is not values:
+            self._packed = (raw, device, grid, block, used, shared_mem)
 
     __call__ = launch
 
