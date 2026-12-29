@@ -23,6 +23,7 @@ import pytest
 import cunumpy as xp
 import cunumpy._cuda_kernel as cuda_kernel_module
 import cunumpy.kernel_testing
+from cunumpy import _cuda_checks, _cuda_launch
 from cunumpy._dispatch import FORTRAN_NAME_LIMIT, _pyccel_stub_parameters
 from cunumpy.arguments import CudaStruct
 from cunumpy.kernel_testing import check_parity, device_function_kernel, parity_cases
@@ -93,7 +94,7 @@ PYCCEL_SOURCE = textwrap.dedent("""
 
 def test_arrays_on_another_device_are_rejected(monkeypatch):
     kernel = CudaKernel(SCALE, "scale")
-    monkeypatch.setattr(cuda_kernel_module, "_current_device_id", lambda: 0)
+    monkeypatch.setattr(_cuda_checks, "_current_device_id", lambda: 0)
     kernel.prepare_args(FakeDeviceArray(np.float64), 2.0, 4)  # no device attribute
     kernel.prepare_args(FakeDeviceArray(np.float64, device=0), 2.0, 4)
     with pytest.raises(
@@ -109,7 +110,7 @@ def test_arrays_on_another_device_are_rejected(monkeypatch):
 
 def test_device_check_is_skipped_without_cupy(monkeypatch):
     monkeypatch.delitem(sys.modules, "cupy", raising=False)
-    assert cuda_kernel_module._current_device_id() is None
+    assert _cuda_checks._current_device_id() is None
     CudaKernel(SCALE, "scale").prepare_args(
         FakeDeviceArray(np.float64, device=7),
         2.0,
@@ -259,7 +260,7 @@ class CudaMarkerArguments(xp.arguments.CudaStructArguments):
 def test_device_arrays_in_struct_arguments():
     args = CudaMarkerArguments(FakeDeviceArray(np.float64, shape=(5, 3)), 5)
     found = dict(
-        cuda_kernel_module._device_arrays_in((1.0, args, FakeDeviceArray("f8"))),
+        _cuda_launch._device_arrays_in((1.0, args, FakeDeviceArray("f8"))),
     )
     assert set(found) == {"argument 1.markers", "argument 2"}
 

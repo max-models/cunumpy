@@ -1778,11 +1778,11 @@ def test_changed_shipped_header_changes_the_hash(tmp_path, monkeypatch):
     # after an upgrade of cunumpy
     import shutil
 
-    from cunumpy import _cuda_kernel as cuda_kernel
+    from cunumpy import _cuda_source
 
     installed = tmp_path / "include"
     shutil.copytree(cuda_include_dir(), installed)
-    monkeypatch.setattr(cuda_kernel, "_CUDA_INCLUDE_DIR", installed)
+    monkeypatch.setattr(_cuda_source, "_CUDA_INCLUDE_DIR", installed)
     kernel = CudaKernel("#include <cunumpy/atomic.cuh>\n" + AXPY, "axpy")
     before = kernel.compile_options()[-1]
     assert before.startswith("-DCUNUMPY_INCLUDE_HASH=0x")

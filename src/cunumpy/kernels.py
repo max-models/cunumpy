@@ -47,12 +47,8 @@ from cunumpy._compile import (
     registered_kernel_packages,
     run_compile,
 )
-from cunumpy._cuda_kernel import (
-    BoundLaunch,
-    CudaKernel,
-    CudaKernelTemplate,
-    CudaKernelVariants,
-)
+from cunumpy._cuda_kernel import BoundLaunch, CudaKernel, CudaKernelVariants
+from cunumpy._cuda_template import CudaKernelTemplate
 from cunumpy._dispatch import Kernel, KernelCatalog
 from cunumpy._fusion import fuse
 from cunumpy._kernel import (

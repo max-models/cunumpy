@@ -40,12 +40,8 @@ import array_api_compat
 import numpy as np
 import scope_profiler as sp
 
-from cunumpy._cuda_kernel import (
-    CudaKernel,
-    CudaKernelTemplate,
-    _compile_in_threads,
-    cuda_kernel_from_file,
-)
+from cunumpy._cuda_kernel import CudaKernel, _compile_in_threads
+from cunumpy._cuda_template import CudaKernelTemplate, cuda_kernel_from_file
 from cunumpy._kernel import (
     DEVICE_KERNEL_ORDER,
     CompiledHostKernel,

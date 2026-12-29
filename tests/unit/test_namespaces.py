@@ -45,11 +45,11 @@ def test_top_level_is_backend_and_numpy_only():
 
 
 def test_kernel_classes_are_in_kernels_and_arguments():
-    import cunumpy._cuda_kernel as impl
+    from cunumpy import _cuda_kernel, _cuda_structs
 
-    assert xp.kernels.CudaKernel is impl.CudaKernel
+    assert xp.kernels.CudaKernel is _cuda_kernel.CudaKernel
     assert xp.kernels.PyccelKernel is not None
-    assert xp.arguments.CudaStructArguments is impl.CudaStructArguments
+    assert xp.arguments.CudaStructArguments is _cuda_structs.CudaStructArguments
     for name in ("CudaKernel", "CudaStruct"):
         assert not hasattr(xp.cuda, name)
         assert name not in vars(xp)

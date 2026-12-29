@@ -20,17 +20,15 @@ Importing this module makes ``xp.cuda`` refer to it instead of ``cupy.cuda``;
 use ``import cupy; cupy.cuda`` for CuPy's module.
 """
 
-from cunumpy._cuda_kernel import (
-    DEBUG_OPTIONS,
-    CudaParameter,
-    ctype_of,
+from cunumpy._cuda_kernel import DEBUG_OPTIONS
+from cunumpy._cuda_signature import CudaParameter, ctype_of, parse_cuda_signature
+from cunumpy._cuda_source import (
     cuda_include_dir,
-    cuda_kernel_from_file,
     cuda_kernel_names,
     include_hash,
-    parse_cuda_signature,
     resolve_includes,
 )
+from cunumpy._cuda_template import cuda_kernel_from_file
 from cunumpy._device import (
     DEFAULT_SHARED_MEMORY_PER_BLOCK,
     bind_local_device,

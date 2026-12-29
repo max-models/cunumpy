@@ -22,7 +22,7 @@ into the other::
 classes are in :mod:`cunumpy.kernels`. See :doc:`/kernels/arguments`.
 """
 
-from cunumpy._cuda_kernel import (
+from cunumpy._cuda_structs import (
     CudaArguments,
     CudaStruct,
     CudaStructArguments,

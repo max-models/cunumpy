@@ -6,7 +6,7 @@ requires = [ "setuptools", "wheel" ]
 [project]
 name = "cunumpy"
 version = "0.8.0"
-description = "Simple wrapper for numpy and cupy. Replace `import numpy as np` with `import cunumpy as xp`."
+description = "One NumPy-like API on NumPy and CuPy (`import cunumpy as xp`), and compiled kernels for CPU and GPU."
 readme = "README.md"
 keywords = [ "python" ]
 license = { file = "LICENSE.txt" }
