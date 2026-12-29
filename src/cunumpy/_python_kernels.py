@@ -26,13 +26,8 @@ from typing import Any
 
 import numpy as np
 
-from cunumpy._cuda_kernel import (
-    CudaStructArguments,
-    CudaStructValue,
-    _is_capturing,
-    _is_device_array,
-    _LaunchConfig,
-)
+from cunumpy._cuda_launch import _is_capturing, _is_device_array, _LaunchConfig
+from cunumpy._cuda_structs import CudaStructArguments, CudaStructValue
 from cunumpy._transfers import _ACTIVE as _COUNTERS
 from cunumpy._transfers import _record_sync
 

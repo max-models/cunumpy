@@ -77,15 +77,10 @@ import array_api_compat
 import numpy as np
 
 from cunumpy import _fake_cupy
-from cunumpy._cuda_kernel import (
-    CudaKernel,
-    CudaParameter,
-    CudaStructArguments,
-    CudaStructValue,
-    _parse_parameter,
-    _split_top_level,
-    _strip_comments,
-)
+from cunumpy._cuda_kernel import CudaKernel
+from cunumpy._cuda_signature import CudaParameter, _parse_parameter, _split_top_level
+from cunumpy._cuda_source import _strip_comments
+from cunumpy._cuda_structs import CudaStructArguments, CudaStructValue
 from cunumpy._dispatch import Kernel
 from cunumpy._emulation import (
     compile_for_emulation,

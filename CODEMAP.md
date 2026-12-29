@@ -33,7 +33,13 @@ src/cunumpy/
   interop/             dlpack.py, jax.py, torch.py, mlx.py, julia.py; shared rules in _common.py
   _dispatch.py         Kernel (host + device versions, from_folder) and KernelCatalog (from_package)
   _kernel.py           PyccelKernel, HostImplementations, CompiledHostKernel, implementation settings
-  _cuda_kernel.py      CudaKernel (NVRTC via cupy.RawKernel/RawModule), signature parsing, structs
+  _cuda_kernel.py      CudaKernel (NVRTC via cupy.RawKernel/RawModule), BoundLaunch, CudaKernelVariants
+  _cuda_template.py    CudaKernelTemplate, cuda_kernel_from_file
+  _cuda_structs.py     CudaArguments, CudaStruct, CudaStructArguments, write_cuda_header
+  _cuda_launch.py      launch configuration shared with _python_kernels.py: block shape, thread counts
+  _cuda_checks.py      checks and casts of the arguments of a call
+  _cuda_signature.py   parse_cuda_signature, CudaParameter, C types and dtypes
+  _cuda_source.py      shipped headers, resolve_includes, include_hash, cuda_kernel_names
   _python_kernels.py   CupyJitKernel (cupyx.jit), NumbaCudaKernel (numba-cuda)
   _metal_kernel.py     MetalKernel: Metal Shading Language on Apple GPUs through MLX
   _kernel_package.py   KernelPackage (shared cache and launch options of one package), source_roots
@@ -77,8 +83,8 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
 | `set_/use_/get_host_kernel_implementation`, `..._device_kernel_implementation` | `src/cunumpy/_kernel.py` | Global choice of implementation (`HOST_IMPLEMENTATIONS`, `DEVICE_IMPLEMENTATIONS`). |
 | `as_kernel_array`, `kernel_output(s)`, `outputs_from_annotations` | `src/cunumpy/_kernel.py` | Bring kernel arguments to the side of a main array; find written arguments from annotations. |
 | `CudaKernel`, `BoundLaunch`, `CudaKernelVariants` | `src/cunumpy/_cuda_kernel.py` | CUDA C kernel: parse signature, check/cast arguments, compile on first call; `from_file`, `bind`, `compile`, `launch_shape`. |
-| `CudaKernelTemplate`, `cuda_kernel_from_file` | `src/cunumpy/_cuda_kernel.py` | CUDA function template: type parameters deduced from the dtypes of `T*`/`ArrayND<T>` arguments, one cached `CudaKernel` per instantiation. |
-| `CudaArguments`, `CudaStruct`, `CudaStructArguments` | `src/cunumpy/_cuda_kernel.py` | Argument objects (`__cuda_args__`): flattened groups or C structs by value; `CudaStruct.from_signature`. |
+| `CudaKernelTemplate`, `cuda_kernel_from_file` | `src/cunumpy/_cuda_template.py` | CUDA function template: type parameters deduced from the dtypes of `T*`/`ArrayND<T>` arguments, one cached `CudaKernel` per instantiation. |
+| `CudaArguments`, `CudaStruct`, `CudaStructArguments` | `src/cunumpy/_cuda_structs.py` | Argument objects (`__cuda_args__`): flattened groups or C structs by value; `CudaStruct.from_signature`. |
 | `CupyJitKernel`, `NumbaCudaKernel` | `src/cunumpy/_python_kernels.py` | Device kernels written in Python, launched like `CudaKernel`. |
 | `MetalKernel` | `src/cunumpy/_metal_kernel.py` | MSL kernel through MLX, NumPy float32 in/out; not part of `Kernel` dispatch. |
 | `KernelPackage` | `src/cunumpy/_kernel_package.py` | One per downstream package: `cache` (PyccelCache), `c_cache`, `options`, `from_folder`, `metal_kernel`. |
@@ -140,7 +146,7 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
 - Which arguments are copied back after a host fallback → `PyccelKernel` in `src/cunumpy/_kernel.py` (`outputs`), `outputs_from_annotations`.
 - Pyccel build cache, keys, OpenMP and compiler flags → `src/cunumpy/_pyccel_cache.py` (`PyccelCache.build_key`, `compile`, `dependencies`).
 - C, C++ and Fortran host kernels and their generated wrapper → `src/cunumpy/_c_kernels.py` (`c_signature`, `wrapper_source`, `instances_source` for generic C++ kernels, `CCache`).
-- CUDA argument checks, struct packing, launch config → `src/cunumpy/_cuda_kernel.py` (`CudaKernel`, `CudaStruct`, `parse_cuda_signature`, `_LaunchConfig`).
+- CUDA argument checks → `src/cunumpy/_cuda_checks.py`; struct packing → `_cuda_structs.py` (`CudaStruct`); signatures → `_cuda_signature.py` (`parse_cuda_signature`); launch config → `_cuda_launch.py` (`_LaunchConfig`); compile and launch → `_cuda_kernel.py` (`CudaKernel`).
 - Device-side helpers (indexing, atomics, reductions, RNG, Morton) → `src/cunumpy/cuda/include/cunumpy/*.cuh`; host twins in `_philox.py`, `_morton.py`.
 - Python-written CUDA kernels → `src/cunumpy/_python_kernels.py`.
 - MPI with device buffers → `src/cunumpy/_mpi.py` (`mpi_buffer`, `exchange`, `synchronize_for_mpi`); serial stand-in comes from maybempi via `mpi.py`.

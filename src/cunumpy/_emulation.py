@@ -39,15 +39,11 @@ from typing import Any
 import numpy as np
 
 from cunumpy import _fake_cupy
-from cunumpy._cuda_kernel import (
-    CudaKernel,
-    CudaParameter,
-    CudaStructArguments,
-    CudaStructValue,
-    _scalar_checker,
-    _strip_comments,
-    cuda_include_dir,
-)
+from cunumpy._cuda_checks import _scalar_checker
+from cunumpy._cuda_kernel import CudaKernel
+from cunumpy._cuda_signature import CudaParameter
+from cunumpy._cuda_source import _strip_comments, cuda_include_dir
+from cunumpy._cuda_structs import CudaStructArguments, CudaStructValue
 
 __all__ = [
     "compile_for_emulation",
