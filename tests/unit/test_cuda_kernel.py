@@ -2367,9 +2367,13 @@ class RecordingRawKernel:
 
     def __init__(self):
         self.launches = []
+        self.args = ()
+        self.refuse_struct_scalars = False
         self.max_dynamic_shared_size_bytes = 48 * 1024
 
     def __call__(self, grid, block, args, shared_mem=0):
+        if self.refuse_struct_scalars and isinstance(args[0], np.void):
+            raise TypeError("Unsupported type <class 'numpy.void'>")
         self.launches.append((grid, block, shared_mem))
         self.args = args
 
@@ -2399,8 +2403,9 @@ def recorded(monkeypatch):
     return kernel, raw
 
 
-def test_launch_passes_structs_as_size_one_numpy_arrays(recorded, monkeypatch):
+def test_launch_passes_structs_as_packed_numpy_scalars(recorded, monkeypatch):
     kernel, raw = recorded
+    monkeypatch.setattr(cuda_module, "_STRUCTS_AS_ARRAYS", None)
     packed = np.zeros((), dtype=[("data", np.uintp), ("shape", np.int64, (1,))])
     packed["data"] = 0x1000
     packed["shape"] = (7,)
@@ -2413,12 +2418,35 @@ def test_launch_passes_structs_as_size_one_numpy_arrays(recorded, monkeypatch):
     kernel(n_threads=1)
 
     struct_arg, scalar_arg, pointer_arg = raw.args
-    assert isinstance(struct_arg, np.ndarray)
-    assert struct_arg.size == 1
+    assert isinstance(struct_arg, np.void)
     assert struct_arg.dtype == packed.dtype
     assert struct_arg.tobytes() == packed.tobytes()
     assert scalar_arg is scalar
     assert pointer_arg is device_array
+
+
+def test_launch_converts_structs_to_arrays_where_cupy_refuses_scalars(
+    recorded, monkeypatch
+):
+    kernel, raw = recorded
+    packed = np.zeros((), dtype=[("data", np.uintp), ("shape", np.int64, (1,))])
+    packed["data"] = 0x1000
+    packed["shape"] = (7,)
+    raw.refuse_struct_scalars = True
+    monkeypatch.setattr(cuda_module, "_STRUCTS_AS_ARRAYS", None)
+    monkeypatch.setattr(
+        kernel, "prepare_args", lambda *args: (packed[()], np.float64(2.0))
+    )
+
+    kernel(n_threads=1)
+    kernel(n_threads=1)
+
+    assert len(raw.launches) == 2  # the first refusal is retried with arrays
+    struct_arg = raw.args[0]
+    assert isinstance(struct_arg, np.ndarray)
+    assert struct_arg.size == 1
+    assert struct_arg.dtype == packed.dtype
+    assert struct_arg.tobytes() == packed.tobytes()
 
 
 def test_n_threads_from_first_array(recorded):
