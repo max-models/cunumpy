@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `import cunumpy` takes about half as long on top of NumPy. The submodules (`xp.kernels`, `xp.mpi`, ...)
+  and NumPy's rarely used ones (`xp.random`, `xp.testing`, ...) are imported when they are first used; the
+  names are the same.
 - CI: a pull request into `devel` tests Python 3.10 and 3.14 on Linux and 3.13 on macOS. The other
   Pythons and the GPU tests on GitLab run every night on `devel` and on pull requests into `main`. A
   failure of a nightly run opens an issue.

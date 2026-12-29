@@ -13,9 +13,10 @@ simgeometry, picnic, and others (freeofcharge, beamtracer, tree-d-3d, struphy, O
 
 ```
 src/cunumpy/
-  __init__.py          top-level namespace: backend names copied in, re-exports from xp.py, submodules
+  __init__.py          top-level namespace: backend names copied in, re-exports from xp.py, submodules on first use
   __init__.pyi         type stub (exposes numpy names for completion)
   xp.py                ArrayBackend, set_backend/use_backend, to_numpy/to_cupy/to_cunumpy, get_array_module
+  _numpy_compat.py     array_api_compat.numpy without loading numpy.random, numpy.testing, ... at import
   LLM_GUIDE.md         self-contained usage rules and decision table, shipped in the wheel
   kernels.py           public facade: Kernel, KernelCatalog, PyccelKernel, CudaKernel, PyccelCache, ...
   arguments.py         public facade: CudaArguments, CudaStruct, CudaStructArguments, write_cuda_header

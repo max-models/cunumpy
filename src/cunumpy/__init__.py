@@ -18,28 +18,14 @@ from cunumpy import _blas_env, _openmp_env  # noqa: F401
 
 # isort: split
 import re as _re
-from importlib.metadata import PackageNotFoundError, version
+from importlib import import_module as _import_module
 
 import numpy as _numpy
 import scope_profiler as _sp
 
-from cunumpy import (
-    algorithms,
-    arguments,
-    cuda,
-    integrate,
-    interop,
-    kernels,
-    memory,
-    mpi,
-    optimize,
-    petsc,
-    profiling,
-    rng,
-    threads,
-    xp,
-)
+from cunumpy import xp
 from cunumpy._host import evaluate_on_host, host_call, setup_on_host
+from cunumpy._numpy_compat import LATE_SUBMODULES as _LATE_SUBMODULES
 from cunumpy._profile_tags import _PROFILE_TAGS
 from cunumpy._scipy_backend import scipy
 from cunumpy._staging import to_host_async
@@ -69,11 +55,32 @@ from cunumpy.xp import (
 # "cunumpy" tag
 _sp.register_opt_in_tag(*_PROFILE_TAGS)
 
-try:
-    __version__ = version("cunumpy")
-    """The installed version of cunumpy; ``"0.0.0+unknown"`` without package metadata."""
-except PackageNotFoundError:
-    __version__ = "0.0.0+unknown"
+#: The submodules that are imported when they are first used, as ``xp.kernels``.
+_SUBMODULES = (
+    "algorithms",
+    "arguments",
+    "cuda",
+    "integrate",
+    "interop",
+    "kernels",
+    "memory",
+    "mpi",
+    "optimize",
+    "petsc",
+    "profiling",
+    "rng",
+    "threads",
+)
+
+
+def _installed_version() -> str:
+    """Return the version of cunumpy; ``"0.0.0+unknown"`` without package metadata."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("cunumpy")
+    except PackageNotFoundError:
+        return "0.0.0+unknown"
 
 
 def _version_key(text: str) -> tuple[int, ...]:
@@ -103,11 +110,12 @@ def require_version(minimum: str) -> None:
     --------
     >>> xp.require_version("0.4.0")
     """
-    if __version__.startswith("0.0.0+unknown"):
+    installed = globals().get("__version__") or _installed_version()
+    if installed.startswith("0.0.0+unknown"):
         return
-    if _version_key(__version__) < _version_key(minimum):
+    if _version_key(installed) < _version_key(minimum):
         raise ImportError(
-            f"cunumpy {minimum} or newer is required, but {__version__} is "
+            f"cunumpy {minimum} or newer is required, but {installed} is "
             "installed: pip install --upgrade cunumpy",
         )
 
@@ -156,22 +164,40 @@ __all__ = [
     "use_backend",
     "xp",
 ]
+_backend_names: dict[int, dict[str, object]] = {}  # id(module) -> names to copy
+_switches: dict[tuple[int, int], tuple[tuple[str, ...], dict[str, object]]] = {}
+_synced_module: list[int] = [0]  # id of the module whose names are in the namespace
 
 
 def __getattr__(name: str):
-    """Resolve ``numpy_backend``, ``cupy_backend`` and backend names not copied here."""
+    """Resolve the names that are not in the namespace: loaded late, or of the backend."""
     if name == "numpy_backend":
         return xp.numpy_backend
     if name == "cupy_backend":
         return xp.cupy_backend
-    return getattr(xp.xp, name)
+    if name in _SUBMODULES:
+        return _import_module(f"cunumpy.{name}")
+    if name == "__version__":
+        value = globals()["__version__"] = _installed_version()
+        return value
+    module = xp.xp
+    value = getattr(module, name)
+    if name in _LATE_SUBMODULES and _synced_module[0] == id(module):
+        # NumPy has loaded it now: from here on a normal lookup finds it
+        _backend_names[id(module)][name] = globals()[name] = value
+        _switches.clear()
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__, *_LATE_SUBMODULES})
 
 
 # `xp.zeros` must be as fast as `numpy.zeros`. A module-level __getattr__ runs
 # only after the normal lookup failed, which costs about 3 us per access, so the
 # public names of the active backend module are copied into this namespace, and
 # replaced whenever the backend changes. cunumpy's own names are never overwritten.
-_OWN_NAMES = frozenset(globals())
+_OWN_NAMES = frozenset({*globals(), *__all__})
 # The creation functions of array-api-compat's NumPy module only add `device=`, at about
 # 200 ns per call. NumPy 2 takes `device=` itself ("cpu" or None, else ValueError), so
 # the namespace gets NumPy's own functions there.
@@ -188,9 +214,6 @@ _CREATION_NAMES = (
     "zeros",
     "zeros_like",
 )
-_backend_names: dict[int, dict[str, object]] = {}  # id(module) -> names to copy
-_switches: dict[tuple[int, int], tuple[tuple[str, ...], dict[str, object]]] = {}
-_synced_module: list[int] = [0]  # id of the module whose names are in the namespace
 
 
 def _names_of(module) -> dict[str, object]:
@@ -201,7 +224,7 @@ def _names_of(module) -> dict[str, object]:
             for name in getattr(module, "__all__", ())
             if not name.startswith("_")
             and name not in _OWN_NAMES
-            and hasattr(module, name)
+            and name in vars(module)  # not hasattr: it would load the late submodules
         }
         if module.__name__ == "array_api_compat.numpy" and _version_key(
             _numpy.__version__
@@ -239,4 +262,6 @@ xp.array_backend.add_listener(_sync_backend_namespace)
 
 if _blas_env.LOADED_BEFORE:
     # NumPy or SciPy came first: their BLAS read the environment before cunumpy set it
+    from cunumpy import threads
+
     threads._limit_loaded_blas_at_import()

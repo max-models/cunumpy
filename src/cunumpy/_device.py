@@ -7,9 +7,9 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
-import array_api_compat.numpy as np
 from maybempi import local_rank
 
+from cunumpy._numpy_compat import np
 from cunumpy.xp import array_backend, cupy_available
 
 
