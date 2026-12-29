@@ -6235,7 +6235,7 @@ wheels = [
 [[package]]
 name = "scope-profiler"
 version = "0.10.0"
-source = { git = "https://github.com/max-models/scope-profiler?branch=devel#0820ccb99f043cc1cdc5f46900d1192fb0181c28" }
+source = { git = "https://github.com/max-models/scope-profiler?branch=devel#5df8dae8d12afe79213a1d2011943d3460bc0154" }
 dependencies = [
     { name = "h5py" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
