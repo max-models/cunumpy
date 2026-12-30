@@ -333,6 +333,15 @@ class CudaKernelTemplate(_LaunchConfig):
             If there are too few arguments, or an argument a type parameter
             is deduced from has no dtype.
         """
+        if len(args) == len(self._parameter_names) and self._deduced:
+            try:
+                key = tuple(
+                    np.dtype(args[index].dtype) for index in self._deduced.values()
+                )
+            except AttributeError:
+                pass
+            else:
+                return self._instance(key)
         values: list[Any] = []
         for arg in args:
             cuda_args = getattr(arg, "__cuda_args__", None)
