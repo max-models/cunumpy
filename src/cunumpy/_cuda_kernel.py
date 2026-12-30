@@ -231,9 +231,11 @@ def _build_fast_prepare(signature: tuple[CudaParameter, ...]):
             "        scratch = tuple(np.zeros((), dtype=d) for d in _dtypes)",
             "        _local.s = scratch",
         ]
-    lines.append(
-        "    return (" + ", ".join(f"o{i}" for i in range(len(signature))) + ",)"
-    )
+    if signature:
+        returned = ", ".join(f"o{i}" for i in range(len(signature))) + ","
+    else:
+        returned = ""
+    lines.append(f"    return ({returned})")
     namespace["np"] = np
     exec("\n".join(lines), namespace)  # noqa: S102
     return namespace["fast_prepare"]
@@ -422,7 +424,7 @@ class CudaKernel(_LaunchConfig):
         self._fast_prepare = (
             None if self._signature is None else _build_fast_prepare(self._signature)
         )
-        self._scan_devices = self._signature is not None and any(
+        self._scan_devices = self._signature is None or any(
             p.struct is not None for p in self._signature
         )
         self._compiled: dict[int, _CompiledKernel] = {}
