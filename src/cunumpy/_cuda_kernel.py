@@ -20,9 +20,9 @@ from __future__ import annotations
 import math
 import operator
 import os
+import threading
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -30,7 +30,7 @@ from typing import Any
 import numpy as np
 import scope_profiler as sp
 
-from cunumpy._cuda_checks import _checker
+from cunumpy._cuda_checks import _checker, _current_device_id, _view_dtype
 from cunumpy._cuda_launch import _device_arrays_in, _is_capturing, _LaunchConfig
 from cunumpy._cuda_signature import (
     CudaParameter,
@@ -102,6 +102,9 @@ def _raw_launch(
         values = _struct_arrays(values)
         raw(grid, block, values, shared_mem=shared_mem)
         return values
+    if _STRUCTS_AS_ARRAYS is False:
+        raw(grid, block, values, shared_mem=shared_mem)
+        return values
     had_structs = any(isinstance(value, np.void) for value in values)
     try:
         raw(grid, block, values, shared_mem=shared_mem)
@@ -117,12 +120,132 @@ def _raw_launch(
     return values
 
 
+def _build_fast_prepare(signature: tuple[CudaParameter, ...]):
+    """Return a fast argument checker/packer for a signature of arrays and scalars.
+
+    It inlines the common checks and packs array views into per-thread scratch
+    zero-dimensional arrays (CuPy takes those like packed structs). Any argument
+    that does not take the fast path returns None, so the caller falls back to
+    the full `prepare_args` checkers and their diagnostics. Struct parameters
+    keep the general path.
+    """
+    if any(
+        p.struct is not None or (p.view_ndim is not None and p.dtype is None)
+        for p in signature
+    ):
+        return None
+    namespace: dict[str, Any] = {
+        "_CAI": "__cuda_array_interface__",
+        "_current_device_id": _current_device_id,
+        "_local": threading.local(),
+    }
+    dtypes = []
+    lines = [
+        "def fast_prepare(args):",
+        f"    if len(args) != {len(signature)}:",
+        "        return None",
+    ]
+    array_seen = False
+    for i, p in enumerate(signature):
+        if p.view_ndim is not None:
+            if not array_seen:
+                lines.append("    cur = _current_device_id()")
+                array_seen = True
+            dtypes.append(_view_dtype(p.view_ndim, p.contiguous))
+            lines.append(f"    v{i} = args[{i}]")
+            lines.append(
+                f"    if not (hasattr(type(v{i}), _CAI) or hasattr(v{i}, _CAI)):"
+            )
+            lines.append("        return None")
+            if p.dtype is not None:
+                namespace[f"_DT{i}"] = p.dtype
+                lines.append(f"    if v{i}.dtype != _DT{i}:")
+                lines.append("        return None")
+            lines.append(f"    if v{i}.ndim != {p.view_ndim}:")
+            lines.append("        return None")
+            namespace[f"_IS{i}"] = p.dtype.itemsize
+            lines.append(
+                f"    d{i} = getattr(getattr(v{i}, 'device', None), 'id', None)"
+            )
+            lines.append(
+                f"    if d{i} is not None and cur is not None and d{i} != cur:"
+            )
+            lines.append("        return None")
+            if p.contiguous:
+                lines.append(f"    fl{i} = getattr(v{i}, 'flags', None)")
+                lines.append(f"    if fl{i} is not None and not fl{i}.c_contiguous:")
+                lines.append("        return None")
+                lines.append(f"    p{i} = scratch[{len(dtypes) - 1}]")
+                lines.append(f'    p{i}["data"] = v{i}.data.ptr')
+                lines.append(f'    p{i}["shape"] = v{i}.shape')
+            else:
+                lines.append(f"    st{i} = v{i}.strides")
+                for axis in range(p.view_ndim):
+                    lines.append(f"    if st{i}[{axis}] % _IS{i}:")
+                    lines.append("        return None")
+                lines.append(f"    p{i} = scratch[{len(dtypes) - 1}]")
+                lines.append(f'    p{i}["data"] = v{i}.data.ptr')
+                lines.append(f'    p{i}["shape"] = v{i}.shape')
+                values = ", ".join(
+                    f"st{i}[{axis}] // _IS{i}" for axis in range(p.view_ndim)
+                )
+                if p.view_ndim == 1:
+                    values += ","
+                lines.append(f'    p{i}["strides"] = ({values})')
+            lines.append(f"    o{i} = p{i}.copy()[()]")
+        elif p.pointer:
+            if not array_seen:
+                lines.append("    cur = _current_device_id()")
+                array_seen = True
+            lines.append(f"    v{i} = args[{i}]")
+            lines.append(
+                f"    if not (hasattr(type(v{i}), _CAI) or hasattr(v{i}, _CAI)):"
+            )
+            lines.append("        return None")
+            if p.dtype is not None:
+                namespace[f"_DT{i}"] = p.dtype
+                lines.append(f"    if v{i}.dtype != _DT{i}:")
+                lines.append("        return None")
+            lines.append(
+                f"    d{i} = getattr(getattr(v{i}, 'device', None), 'id', None)"
+            )
+            lines.append(
+                f"    if d{i} is not None and cur is not None and d{i} != cur:"
+            )
+            lines.append("        return None")
+            lines.append(f"    fl{i} = getattr(v{i}, 'flags', None)")
+            lines.append(f"    if fl{i} is not None and not fl{i}.c_contiguous:")
+            lines.append("        return None")
+            lines.append(f"    o{i} = v{i}")
+        else:
+            namespace[f"_c{i}"] = _checker(p, i)
+            lines.append("    try:")
+            lines.append(f"        o{i} = _c{i}(args[{i}])")
+            lines.append("    except Exception:")
+            lines.append("        return None")
+    if dtypes:
+        namespace["_dtypes"] = tuple(dtypes)
+        lines[3:3] = [
+            '    scratch = getattr(_local, "s", None)',
+            "    if scratch is None:",
+            "        scratch = tuple(np.zeros((), dtype=d) for d in _dtypes)",
+            "        _local.s = scratch",
+        ]
+    lines.append(
+        "    return (" + ", ".join(f"o{i}" for i in range(len(signature))) + ",)"
+    )
+    namespace["np"] = np
+    exec("\n".join(lines), namespace)  # noqa: S102
+    return namespace["fast_prepare"]
+
+
 @dataclass
 class _CompiledKernel:
     raw: Any
     limits: dict[str, Any]
     attributes: dict[str, int]
     dynamic_shared: int
+    last_validated: Any = None
 
 
 DEBUG_OPTIONS = ("-lineinfo", "-DCUNUMPY_BOUNDS_CHECK")
@@ -295,6 +418,12 @@ class CudaKernel(_LaunchConfig):
             None
             if self._signature is None
             else [_checker(p, i) for i, p in enumerate(self._signature)]
+        )
+        self._fast_prepare = (
+            None if self._signature is None else _build_fast_prepare(self._signature)
+        )
+        self._scan_devices = self._signature is not None and any(
+            p.struct is not None for p in self._signature
         )
         self._compiled: dict[int, _CompiledKernel] = {}
 
@@ -712,6 +841,9 @@ class CudaKernel(_LaunchConfig):
         block: tuple[int, ...],
         shared_mem: int,
     ) -> None:
+        key = (device, grid, block, shared_mem)
+        if state.last_validated == key:
+            return
         limits, attributes = state.limits, state.attributes
         name = limits.get("name", "unknown")
         if isinstance(name, bytes):
@@ -748,6 +880,7 @@ class CudaKernel(_LaunchConfig):
         if shared_mem > state.dynamic_shared:
             state.raw.max_dynamic_shared_size_bytes = shared_mem
             state.dynamic_shared = shared_mem
+        state.last_validated = key
 
     def _check_finite_arrays(self, args: tuple[Any, ...]) -> None:
         """Raise if a floating-point array among `args` holds NaN or inf."""
@@ -808,7 +941,11 @@ class CudaKernel(_LaunchConfig):
         shared_mem = operator.index(shared_mem)
         if shared_mem < 0:
             raise ValueError(f"shared_mem must be non-negative, got {shared_mem}")
-        values = self.prepare_args(*args)
+        values = None
+        if self._fast_prepare is not None and "prepare_args" not in self.__dict__:
+            values = self._fast_prepare(args)
+        if values is None:
+            values = self.prepare_args(*args)
         if 0 in grid_shape:
             return None
 
@@ -816,13 +953,14 @@ class CudaKernel(_LaunchConfig):
         device = _current_device()
         state = self._compiled[device]
         self._validate_launch(state, device, grid_shape, block_shape, shared_mem)
-        for label, array in _device_arrays_in(args):
-            array_device = getattr(getattr(array, "device", None), "id", None)
-            if array_device is not None and array_device != device:
-                raise ValueError(
-                    f"kernel {self.expression!r} on CUDA device {device}: "
-                    f"{label} belongs to CUDA device {array_device}",
-                )
+        if self._scan_devices:
+            for label, array in _device_arrays_in(args):
+                array_device = getattr(getattr(array, "device", None), "id", None)
+                if array_device is not None and array_device != device:
+                    raise ValueError(
+                        f"kernel {self.expression!r} on CUDA device {device}: "
+                        f"{label} belongs to CUDA device {array_device}",
+                    )
         return kernel, device, grid_shape, block_shape, values, shared_mem
 
     def _check_stream(self, stream: Any, device: int) -> None:
@@ -931,9 +1069,16 @@ class CudaKernel(_LaunchConfig):
         if launch is None:
             return
         kernel, device, grid_shape, block_shape, values, shared_mem = launch
-        self._check_stream(stream, device)
         debug = self.debug_active()
-        with stream if stream is not None else nullcontext():
+        if stream is None:
+            _raw_launch(kernel, grid_shape, block_shape, values, shared_mem)
+            if debug or self._check_finite:
+                self._synchronize_after_launch(stream, grid_shape, block_shape)
+                if self._check_finite:
+                    self._check_finite_arrays(args)
+            return
+        self._check_stream(stream, device)
+        with stream:
             _raw_launch(kernel, grid_shape, block_shape, values, shared_mem)
             if debug or self._check_finite:
                 self._synchronize_after_launch(stream, grid_shape, block_shape)

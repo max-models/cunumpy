@@ -782,6 +782,28 @@ def test_view_parameters_pack_pointer_shape_and_strides():
     assert [v.dtype.itemsize for v in values[:5]] == [24, 40, 56, 40, 24]
 
 
+def test_fast_prepare_matches_prepare_args_for_views_and_scalars():
+    kernel = CudaKernel(SCALE_COLUMN, "scale_column")
+    a = FakeDeviceArray(np.float64, ptr=0xF00, shape=(4, 3), strides=(48, 8))
+    fast = kernel._fast_prepare((a, 1, 2))
+    slow = kernel.prepare_args(a, 1, 2)
+    assert fast is not None and len(fast) == len(slow)
+    for left, right in zip(fast, slow, strict=True):
+        assert type(left) is type(right)
+        assert np.asarray(left).tobytes() == np.asarray(right).tobytes()
+    # a failed fast check returns None so the caller raises the detailed error
+    assert kernel._fast_prepare((np.zeros((2, 2)), 1, 2)) is None
+    assert kernel._fast_prepare((a, 1)) is None
+    assert kernel._fast_prepare((a, 1, 1.5)) is not None
+    assert kernel._fast_prepare((a, 1, "x")) is None
+    # the packed result is an immutable scalar: a later pack does not change it
+    first = fast[0]
+    first_bytes = first.tobytes()
+    other = FakeDeviceArray(np.float64, ptr=0xE00, shape=(2, 2), strides=(16, 8))
+    kernel._fast_prepare((other, 0, 1.0))
+    assert first.tobytes() == first_bytes
+
+
 def test_view_parameter_errors():
     kernel = CudaKernel(SCALE_COLUMN, "scale_column")
     with pytest.raises(

@@ -289,6 +289,21 @@ def test_bound_launch_under_emulation():
     np.testing.assert_array_equal(y, [0, 4, 8])
 
 
+def test_direct_launches_do_not_change_a_bound_launch():
+    if emulation_compiler() is None:
+        pytest.skip("requires a C++ compiler")
+    axpy = CudaKernel(AXPY, "axpy")
+    x1, y1 = np.arange(3.0), np.zeros(3)
+    x2, y2 = np.array([1.0, 2.0, 3.0]), np.zeros(3)
+    launch = axpy.bind(2.0, x1, y1, 3, n_threads=3)
+    with emulated_launches():
+        launch()
+        axpy(3.0, x2, y2, 3, n_threads=3)
+        launch.launch()
+    np.testing.assert_array_equal(y1, [0, 4, 8])
+    np.testing.assert_array_equal(y2, [3, 6, 9])
+
+
 class RecordingRaw:
     def __init__(self):
         self.launches = []
