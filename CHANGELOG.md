@@ -14,9 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `xp.kernels.StridedArrayError`. Off by default, meant for tests. `Kernel.from_folder(..., strided=True)`
   marks a kernel whose callers pass strided arrays on purpose; it may still run Pyccel or numba.
 - A `RuntimeWarning`, once per kernel, when such a call runs the NumPy or Python version.
+- A `RuntimeWarning`, once per kernel, when its C++, C or Fortran version failed to build and another
+  one runs; an error with `CUNUMPY_CHECK_LAYOUT=1`. A machine without a compiler stays silent.
 
 ### Changed
 
+- A C++, C or Fortran version chosen with `set_host_kernel_implementation` raises `StridedArrayError` for an
+  array that is not C-contiguous; another version used to run (still so for the compiled one of a
+  kernel with `strided=True`).
 - `import cunumpy` takes about half as long on top of NumPy. The submodules (`xp.kernels`, `xp.mpi`, ...)
   and NumPy's rarely used ones (`xp.random`, `xp.testing`, ...) are imported when they are first used; the
   names are the same.

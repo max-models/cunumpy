@@ -41,7 +41,9 @@ the NumPy or Python one, the kernel warns once. To find every such call, run the
 tests with `CUNUMPY_CHECK_LAYOUT=1` (or `xp.kernels.set_layout_check(True)`): it
 raises `xp.kernels.StridedArrayError`. Create the array in C order then, or copy it
 with `xp.ascontiguousarray`. A kernel that takes strided arrays on purpose says so,
-`from_folder(__name__, strided=True)`; its Pyccel or numba version may run.
+`from_folder(__name__, strided=True)`; its Pyccel or numba version may run. Choosing
+`"cpp"`, `"c"` or `"fortran"` with `set_host_kernel_implementation` raises the same
+error, also without the check.
 
 ```c
 // my_sim/kernels/axpy/axpy_c.c, next to axpy_pyccel.py:
@@ -195,7 +197,8 @@ generated CPython wrapper, into one extension module and kept in the package's
 kernel cache under `c/`; a call then costs about as much as a Pyccel one
 (0.3 µs). If the build fails, or there is no compiler, `"c"` is unavailable
 (the reason is in `kernel.host_kernel.kernel.errors`) and the call runs the
-Pyccel version. `set_host_kernel_implementation("pyccel")` chooses it
+next version. A failed build warns once per kernel and raises with
+`CUNUMPY_CHECK_LAYOUT=1`; a machine without a compiler does neither. `set_host_kernel_implementation("pyccel")` chooses it
 explicitly.
 
 - `#include "..."` finds headers next to the source and in the folder's

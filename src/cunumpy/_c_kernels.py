@@ -716,6 +716,10 @@ def _cpu_identity() -> str:
     return (model.group(1) if model else "") + (flags.group(1) if flags else "")
 
 
+class MissingCompilerError(RuntimeError):
+    """There is no compiler to build a kernel with, as opposed to a build that failed."""
+
+
 #: How to get a Fortran compiler, for the error without one.
 NO_FORTRAN_HINT = (
     ": install a Fortran compiler (`apt install gfortran`, `brew install gcc`), "
@@ -825,7 +829,9 @@ class CCache:
                 check=False,
             )
         except OSError as error:
-            raise RuntimeError(f"no compiler {' '.join(compiler)!r}{hint}") from error
+            raise MissingCompilerError(
+                f"no compiler {' '.join(compiler)!r}{hint}"
+            ) from error
         return result.stdout.splitlines()[0] if result.stdout else ""
 
     def build_key(
@@ -998,7 +1004,7 @@ class CCache:
                     cwd=build if _is_fortran(source) else None,
                 )
             except OSError as error:
-                raise RuntimeError(f"no compiler {command[0]!r}") from error
+                raise MissingCompilerError(f"no compiler {command[0]!r}") from error
             if result.returncode != 0:
                 missing = [
                     library

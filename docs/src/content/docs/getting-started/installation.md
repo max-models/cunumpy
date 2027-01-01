@@ -102,7 +102,7 @@ jobs and the Pyodide wheels, which do not use `uv sync`.
 | `CUNUMPY_CUDA_DEBUG=1` | enable [CUDA debug mode](/cunumpy/kernels/debugging/) for all kernels |
 | `CUNUMPY_HOST_KERNEL_IMPLEMENTATION=numpy` | choose the host kernel implementation (read at import) |
 | `CUNUMPY_DEVICE_KERNEL_IMPLEMENTATION=cuda` | require CUDA for device kernel dispatch (read at import); unset allows the kernel's configured fallback |
-| `CUNUMPY_CHECK_LAYOUT=1` | raise when a kernel call leaves its C++ version because an array is not C-contiguous (read at import, see [C and C++ kernels](/cunumpy/kernels/c-kernel/)) |
+| `CUNUMPY_CHECK_LAYOUT=1` | raise when a kernel call leaves its C++ version because an array is not C-contiguous, or when that version failed to build (read at import, see [C and C++ kernels](/cunumpy/kernels/c-kernel/)) |
 | `MAYBEMPI=1` / `0` | require MPI / use serial MPI regardless of launcher detection (read by [maybempi](https://max-models.github.io/maybempi/)) |
 | `CUNUMPY_FAKE_CUPY=1` | install the strict CPU stand-in for CuPy for tests |
 | `CUNUMPY_REQUIRE_CUDA=1` | require a real usable GPU when starting the test suite (CI guard) |
