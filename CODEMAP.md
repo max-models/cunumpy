@@ -186,7 +186,7 @@ conftest.py            doctest namespace (xp, np) on the NumPy backend
   `strict=True`. Backend state is process-global and not thread-safe.
 - Environment variables read at import: `CUNUMPY_BACKEND`, `CUNUMPY_FAKE_CUPY` (installs the fake
   CuPy before anything else), `CUNUMPY_HOST_KERNEL_IMPLEMENTATION`,
-  `CUNUMPY_DEVICE_KERNEL_IMPLEMENTATION`, `CUNUMPY_CUDA_DEBUG`. Others: `CUNUMPY_EMULATION_CACHE`,
+  `CUNUMPY_DEVICE_KERNEL_IMPLEMENTATION`, `CUNUMPY_CHECK_LAYOUT`, `CUNUMPY_CUDA_DEBUG`. Others: `CUNUMPY_EMULATION_CACHE`,
   `CUNUMPY_REQUIRE_CUDA` (tests). `CUNUMPY_BOUNDS_CHECK` is a C macro (set by debug mode, checked
   in `array_view.cuh`), not an environment variable.
   Per downstream package: `<PREFIX>_KERNEL_CACHE`, `<PREFIX>_OPENMP`, `<PREFIX>_FLAGS`,

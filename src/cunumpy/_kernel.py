@@ -18,9 +18,11 @@ import copy
 import importlib
 import inspect
 import os
+import sys
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from pathlib import Path
 from types import ModuleType, TracebackType
 from typing import Any
 
@@ -666,7 +668,8 @@ def use_host_kernel_implementation(
 class StridedArrayError(TypeError):
     """A kernel call would leave the C++, C or Fortran version because of an array's layout.
 
-    Raised while :func:`~cunumpy.kernels.set_layout_check` is on.
+    Raised while :func:`~cunumpy.kernels.set_layout_check` is on, and always if that version was
+    chosen with :func:`~cunumpy.kernels.set_host_kernel_implementation`.
     """
 
 
@@ -685,7 +688,9 @@ def set_layout_check(enabled: bool) -> None:
     and ``selected()`` still names the first. With the check such a call raises
     :class:`~cunumpy.kernels.StridedArrayError`, for tests. A kernel built with
     ``strided=True`` (:meth:`Kernel.from_folder <cunumpy.kernels.Kernel.from_folder>`)
-    may still run its Pyccel or numba version. The setting is global, not per
+    may still run its Pyccel or numba version. A kernel whose C++, C or Fortran version
+    failed to build raises :class:`RuntimeError`, instead of the warning it gives without the
+    check; a machine without a compiler is no failure. The setting is global, not per
     thread; ``CUNUMPY_CHECK_LAYOUT=1`` sets it at import, also in the processes that the
     tests start.
 
@@ -701,6 +706,18 @@ def set_layout_check(enabled: bool) -> None:
     """
     global _LAYOUT_CHECK
     _LAYOUT_CHECK = bool(enabled)
+
+
+_SOURCE_DIR = str(Path(__file__).parent) + os.sep
+
+
+def _warn_caller(message: str) -> None:
+    """Warn at the line outside cunumpy that led here."""
+    level, frame = 2, sys._getframe(1)
+    while frame.f_back is not None and frame.f_code.co_filename.startswith(_SOURCE_DIR):
+        frame = frame.f_back
+        level += 1
+    warnings.warn(message, RuntimeWarning, stacklevel=level)
 
 
 @contextmanager
@@ -860,7 +877,8 @@ class HostImplementations:
     ``"numpy"``, and as a last resort ``"python"`` with a :class:`RuntimeWarning` (once).
     The C++, C and Fortran versions take C-contiguous arrays only: a call with a strided NumPy array
     runs the next available implementation instead, with a :class:`RuntimeWarning` (once) if
-    that one is not compiled; :func:`~cunumpy.kernels.set_layout_check` makes it an error. Built by
+    that one is not compiled; :func:`~cunumpy.kernels.set_layout_check` makes it an error, and
+    choosing one of the three does too. A failed build of one of them warns (once). Built by
     :meth:`Kernel.from_folder <cunumpy.kernels.Kernel.from_folder>`.
 
     Parameters
@@ -927,6 +945,8 @@ class HostImplementations:
         self._loaded: dict[str, Callable[..., Any]] = {}
         self.errors: dict[str, BaseException] = {}
         self._default: str | None = None
+        self._failed_build: str | None = None
+        self._warned_build = False
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -1071,6 +1091,12 @@ class HostImplementations:
             The name set with
             :func:`~cunumpy.kernels.set_host_kernel_implementation`, or the
             default.
+
+        Raises
+        ------
+        RuntimeError
+            If the build of a C++, C or Fortran version failed and the layout check
+            (:func:`~cunumpy.kernels.set_layout_check`) is on.
         """
         chosen = _host_implementation(self.package)
         if chosen is not None:
@@ -1079,8 +1105,10 @@ class HostImplementations:
             for name in HOST_IMPLEMENTATIONS[:-1]:
                 if self.available(name):
                     self._default = name
+                    self._failed_build = self._find_failed_build()
                     break
             else:
+                self._failed_build = self._find_failed_build()
                 warnings.warn(
                     f"Kernel {self.__name__!r}: no compiled or NumPy implementation "
                     f"is available ({self.errors!r}); running the uncompiled "
@@ -1089,7 +1117,26 @@ class HostImplementations:
                     stacklevel=3,
                 )
                 self._default = "python"
+        if self._failed_build is not None and (_LAYOUT_CHECK or not self._warned_build):
+            message = (
+                f"kernel {self.__name__!r} runs its {self._default!r} version: "
+                f"{self._failed_build}"
+            )
+            if _LAYOUT_CHECK:
+                raise RuntimeError(message)
+            self._warned_build = True
+            _warn_caller(message)
         return self._default
+
+    def _find_failed_build(self) -> str | None:
+        """Describe the first C++, C or Fortran version whose build failed, None without one."""
+        from cunumpy._c_kernels import MissingCompilerError
+
+        for name in ("cpp", "c", "fortran"):
+            error = self.errors.get(name)
+            if error is not None and not isinstance(error, MissingCompilerError):
+                return f"the {name!r} version did not load: {error}"
+        return None
 
     def build(self) -> str:
         """Load the default implementation now, e.g. to compile at setup.
@@ -1122,7 +1169,8 @@ class HostImplementations:
         """Return the implementation for strided arrays; raise or warn as the settings say."""
         name = self._after_c()
         compiled = name == "numba" or name in self.compiled_names
-        if _LAYOUT_CHECK and not (self.strided and compiled):
+        refuse = _LAYOUT_CHECK or _host_implementation(self.package) is not None
+        if refuse and not (self.strided and compiled):
             raise StridedArrayError(
                 f"kernel {self.__name__!r} got an array that is not C-contiguous: its "
                 f"{name!r} version would run instead of the {selected!r} one. Create the "
