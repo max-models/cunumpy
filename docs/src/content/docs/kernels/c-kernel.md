@@ -36,6 +36,13 @@ where it builds, so a C version can sit next to a kernel whose callers pass view
 Calling the C implementation itself with such an array, another element type or
 another number of dimensions raises `TypeError`.
 
+`kernel.selected()` still says `"cpp"` for such a call. If the next implementation is
+the NumPy or Python one, the kernel warns once. To find every such call, run the
+tests with `CUNUMPY_CHECK_LAYOUT=1` (or `xp.kernels.set_layout_check(True)`): it
+raises `xp.kernels.StridedArrayError`. Create the array in C order then, or copy it
+with `xp.ascontiguousarray`. A kernel that takes strided arrays on purpose says so,
+`from_folder(__name__, strided=True)`; its Pyccel or numba version may run.
+
 ```c
 // my_sim/kernels/axpy/axpy_c.c, next to axpy_pyccel.py:
 //   def axpy(x: "float[:]", y: "float[:]", a: float) -> None

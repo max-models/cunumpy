@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `CUNUMPY_CHECK_LAYOUT=1`, `xp.kernels.set_layout_check` and `use_layout_check`: a kernel call that
+  leaves the C++, C or Fortran version because an array is not C-contiguous raises
+  `xp.kernels.StridedArrayError`. Off by default, meant for tests. `Kernel.from_folder(..., strided=True)`
+  marks a kernel whose callers pass strided arrays on purpose; it may still run Pyccel or numba.
+- A `RuntimeWarning`, once per kernel, when such a call runs the NumPy or Python version.
+
 ### Changed
 
 - `import cunumpy` takes about half as long on top of NumPy. The submodules (`xp.kernels`, `xp.mpi`, ...)

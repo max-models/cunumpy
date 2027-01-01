@@ -3,11 +3,13 @@
 Builds need a C compiler (``cc``), the C++ ones also ``c++``; those tests are skipped without them.
 """
 
+import os
 import shutil
 import subprocess
 import sys
 import textwrap
 import time
+import warnings
 
 import numpy as np
 import pytest
@@ -214,6 +216,88 @@ def test_a_strided_array_runs_the_next_implementation(tmp_path, monkeypatch):
     assert storage[:, 1::2].tolist() == np.ones((3, 4)).tolist()  # untouched
     kernel(*_arguments())  # contiguous again: the C version
     assert ran[-1] == "c"
+
+
+def _strided_arguments():
+    args = list(_arguments())
+    args[1] = np.ones((3, 8))[:, ::2]
+    return args
+
+
+def _only(monkeypatch, host, *names):
+    """Let only the implementations `names` of `host` load."""
+    available = type(host).available
+    monkeypatch.setattr(host, "available", lambda n: n in names and available(host, n))
+
+
+@needs_compiler
+def test_the_layout_check_refuses_strided_arrays(tmp_path, monkeypatch):
+    kernel, _ = _package(tmp_path, monkeypatch)
+    args = _strided_arguments()
+    with xp.kernels.use_layout_check(True):
+        with pytest.raises(xp.kernels.StridedArrayError, match="'axpy'.*'c' one"):
+            kernel(*args)
+        kernel(*_arguments())  # contiguous
+    np.testing.assert_array_equal(args[1], 1.0)  # nothing ran
+
+
+@needs_compiler
+def test_a_kernel_for_strided_arrays_passes_the_check_if_compiled(
+    tmp_path, monkeypatch
+):
+    kernel, _ = _package(tmp_path, monkeypatch)
+    host = kernel.host_kernel.kernel
+    assert not host.strided
+    host.strided = True
+    host._loaders["numba"] = lambda: host.get("python")
+    host._loaders["numpy"] = lambda: host.get("python")
+    args = _strided_arguments()
+    with xp.kernels.use_layout_check(True):
+        _only(monkeypatch, host, "c", "numba")
+        kernel(*args)
+        assert args[5][0] == 1
+        _only(monkeypatch, host, "numpy")
+        with pytest.raises(xp.kernels.StridedArrayError, match="'numpy' version"):
+            kernel(*args)
+
+
+@needs_compiler
+def test_an_uncompiled_version_for_strided_arrays_warns_once(tmp_path, monkeypatch):
+    kernel, _ = _package(tmp_path, monkeypatch)
+    host = kernel.host_kernel.kernel
+    assert kernel.selected() == "c"
+    host._loaders["numpy"] = lambda: host.get("python")
+    _only(monkeypatch, host, "numpy")
+    with pytest.warns(RuntimeWarning, match="'axpy'.*'numpy' version") as caught:
+        kernel(*_strided_arguments())
+    assert caught[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        kernel(*_strided_arguments())
+
+
+def test_from_folder_marks_a_kernel_for_strided_arrays(tmp_path, monkeypatch):
+    _package(tmp_path, monkeypatch)
+    kernel = xp.kernels.Kernel.from_folder(
+        "cpkg.kernels.axpy", host_suffix="_pyccel", strided=True
+    )
+    assert kernel.host_kernel.kernel.strided
+
+
+@pytest.mark.parametrize(("value", "on"), [(None, False), ("0", False), ("1", True)])
+def test_the_environment_switches_the_layout_check_on(value, on):
+    env = {k: v for k, v in os.environ.items() if k != "CUNUMPY_CHECK_LAYOUT"}
+    if value is not None:
+        env["CUNUMPY_CHECK_LAYOUT"] = value
+    code = "import cunumpy._kernel as k; print(k._LAYOUT_CHECK)"
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.strip() == str(on)
 
 
 @needs_compiler

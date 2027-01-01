@@ -663,6 +663,72 @@ def use_host_kernel_implementation(
             _KERNEL_IMPLEMENTATION_PACKAGES[package] = previous_package
 
 
+class StridedArrayError(TypeError):
+    """A kernel call would leave the C++, C or Fortran version because of an array's layout.
+
+    Raised while :func:`~cunumpy.kernels.set_layout_check` is on.
+    """
+
+
+#: Whether a call that leaves the C++, C or Fortran version for an array's layout raises.
+_LAYOUT_CHECK: bool = os.environ.get("CUNUMPY_CHECK_LAYOUT", "").strip() not in (
+    "",
+    "0",
+)
+
+
+def set_layout_check(enabled: bool) -> None:
+    """Choose whether a kernel call that leaves C++ for an array's layout raises.
+
+    The C++, C and Fortran versions take C-contiguous arrays only. A call with another
+    NumPy array (a transpose, ``a[:, :n]`` of a wider storage) runs the next version,
+    and ``selected()`` still names the first. With the check such a call raises
+    :class:`~cunumpy.kernels.StridedArrayError`, for tests. A kernel built with
+    ``strided=True`` (:meth:`Kernel.from_folder <cunumpy.kernels.Kernel.from_folder>`)
+    may still run its Pyccel or numba version. The setting is global, not per
+    thread; ``CUNUMPY_CHECK_LAYOUT=1`` sets it at import, also in the processes that the
+    tests start.
+
+    Parameters
+    ----------
+    enabled : bool
+        True to raise, False (the default) to run the next version.
+
+    Examples
+    --------
+    >>> xp.kernels.set_layout_check(True)
+    >>> xp.kernels.set_layout_check(False)
+    """
+    global _LAYOUT_CHECK
+    _LAYOUT_CHECK = bool(enabled)
+
+
+@contextmanager
+def use_layout_check(enabled: bool) -> Iterator[None]:
+    """Set the layout check inside a ``with`` block.
+
+    Parameters
+    ----------
+    enabled : bool
+        As for :func:`~cunumpy.kernels.set_layout_check`.
+
+    Yields
+    ------
+    None
+
+    Examples
+    --------
+    >>> with xp.kernels.use_layout_check(True):
+    ...     pass
+    """
+    previous = _LAYOUT_CHECK
+    set_layout_check(enabled)
+    try:
+        yield
+    finally:
+        set_layout_check(previous)
+
+
 DEVICE_IMPLEMENTATIONS = ("cuda", "cuda_c", "cupy_jit", "numba_cuda")
 """The device implementation settings: ``"cuda"`` (any CUDA implementation, never
 the host fallback), or one implementation: ``"cuda_c"`` (a CUDA C kernel,
@@ -793,7 +859,8 @@ class HostImplementations:
     first available of ``"cpp"``, ``"c"``, ``"fortran"``, ``"pyccel"``, ``"numba"`` and
     ``"numpy"``, and as a last resort ``"python"`` with a :class:`RuntimeWarning` (once).
     The C++, C and Fortran versions take C-contiguous arrays only: a call with a strided NumPy array
-    runs the next available implementation instead. Built by
+    runs the next available implementation instead, with a :class:`RuntimeWarning` (once) if
+    that one is not compiled; :func:`~cunumpy.kernels.set_layout_check` makes it an error. Built by
     :meth:`Kernel.from_folder <cunumpy.kernels.Kernel.from_folder>`.
 
     Parameters
@@ -808,6 +875,9 @@ class HostImplementations:
     package : str, optional
         The top-level package of the kernel, e.g. ``"fluidplasma"``: the setting of
         that package, when there is one, is used before the global one.
+    strided : bool, optional
+        The callers pass strided arrays on purpose: the layout check
+        (:func:`~cunumpy.kernels.set_layout_check`) lets the Pyccel or numba version run.
 
     Attributes
     ----------
@@ -815,6 +885,8 @@ class HostImplementations:
         The load errors, by implementation name.
     package : str or None
         The package the kernel belongs to, as passed in.
+    strided : bool
+        As passed in.
 
     Raises
     ------
@@ -837,6 +909,7 @@ class HostImplementations:
         name: str,
         loaders: Mapping[str, Callable[[], Callable[..., Any]]],
         package: str | None = None,
+        strided: bool = False,
     ) -> None:
         unknown = set(loaders) - set(HOST_IMPLEMENTATIONS)
         if unknown:
@@ -848,6 +921,8 @@ class HostImplementations:
             raise ValueError(f"kernel {name!r}: the 'python' implementation is needed")
         self.__name__ = name
         self.package = package
+        self.strided = strided
+        self._warned = False
         self._loaders = dict(loaders)
         self._loaded: dict[str, Callable[..., Any]] = {}
         self.errors: dict[str, BaseException] = {}
@@ -1043,12 +1118,34 @@ class HostImplementations:
                 return name
         return "python"
 
+    def _for_strided(self, selected: str) -> str:
+        """Return the implementation for strided arrays; raise or warn as the settings say."""
+        name = self._after_c()
+        compiled = name == "numba" or name in self.compiled_names
+        if _LAYOUT_CHECK and not (self.strided and compiled):
+            raise StridedArrayError(
+                f"kernel {self.__name__!r} got an array that is not C-contiguous: its "
+                f"{name!r} version would run instead of the {selected!r} one. Create the "
+                "array in C order or copy it with xp.ascontiguousarray (and copy back "
+                "what the kernel writes, see xp.kernels.kernel_output)",
+            )
+        if not compiled and not self._warned:
+            self._warned = True
+            warnings.warn(
+                f"Kernel {self.__name__!r} got an array that is not C-contiguous and has "
+                f"no compiled version for it: running the {name!r} version instead of "
+                f"the {selected!r} one. Pass arrays in C order.",
+                RuntimeWarning,
+                stacklevel=4,
+            )
+        return name
+
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         name = self.selected()
         if name in ("cpp", "c", "fortran") and not _c_contiguous(args, kwargs):
             # the generated wrapper takes C-contiguous arrays only: a strided view (a column
             # slice of the marker storage) goes to the next implementation instead
-            name = self._after_c()
+            name = self._for_strided(name)
         return self.get(name)(*args, **kwargs)
 
     def __repr__(self) -> str:

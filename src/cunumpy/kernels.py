@@ -59,6 +59,7 @@ from cunumpy._kernel import (
     CompiledHostKernel,
     HostImplementations,
     PyccelKernel,
+    StridedArrayError,
     as_kernel_array,
     get_device_kernel_implementation,
     get_host_kernel_implementation,
@@ -67,8 +68,10 @@ from cunumpy._kernel import (
     outputs_from_annotations,
     set_device_kernel_implementation,
     set_host_kernel_implementation,
+    set_layout_check,
     use_device_kernel_implementation,
     use_host_kernel_implementation,
+    use_layout_check,
 )
 from cunumpy._kernel_package import KernelPackage, source_roots
 from cunumpy._metal_kernel import MetalKernel, metal_available, metal_in_use, use_metal
@@ -98,6 +101,7 @@ __all__ = [
     "PyccelCache",
     "PyccelKernel",
     "PyccelOptions",
+    "StridedArrayError",
     "add_compile_arguments",
     "as_kernel_array",
     "compile_packages",
@@ -113,8 +117,10 @@ __all__ = [
     "run_compile",
     "set_device_kernel_implementation",
     "set_host_kernel_implementation",
+    "set_layout_check",
     "source_roots",
     "use_device_kernel_implementation",
     "use_host_kernel_implementation",
+    "use_layout_check",
     "use_metal",
 ]

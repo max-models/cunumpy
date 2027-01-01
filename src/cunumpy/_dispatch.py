@@ -362,6 +362,7 @@ class Kernel:
         extra_implementations: (
             Mapping[str, Callable[[], Callable[..., Any]]] | None
         ) = None,
+        strided: bool = False,
         **cuda_options: Any,
     ) -> Kernel:
         """Build the kernel of one kernel folder.
@@ -438,6 +439,10 @@ class Kernel:
         extra_implementations : mapping, optional
             Loaders of further host implementations by name, e.g.
             ``{"numpy": lambda: push_numpy}``.
+        strided : bool, optional
+            The callers pass strided arrays on purpose, e.g. since the Pyccel version on them
+            is faster than a copy and the C++ version: the layout check
+            (:func:`~cunumpy.kernels.set_layout_check`) allows it.
         **cuda_options
             Passed on to :meth:`CudaKernel.from_file
             <cunumpy.kernels.CudaKernel.from_file>`, e.g. ``block_size``;
@@ -550,7 +555,9 @@ class Kernel:
                     name,
                 )
         loaders.update(extra_implementations or {})
-        host = HostImplementations(name, loaders, package.split(".", 1)[0])
+        host = HostImplementations(
+            name, loaders, package.split(".", 1)[0], strided=strided
+        )
         if outputs is not None and "outputs" not in (host_options or {}):
             declared = (
                 outputs_from_annotations(host.reference)
