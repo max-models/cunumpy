@@ -1080,6 +1080,16 @@ class HostImplementations:
         self._loaded[name] = function
         return function
 
+    def _find_failed_build(self) -> str | None:
+        """Describe the first C++, C or Fortran version whose build failed, None without one."""
+        from cunumpy._c_kernels import MissingCompilerError
+
+        for name in ("cpp", "c", "fortran"):
+            error = self.errors.get(name)
+            if error is not None and not isinstance(error, MissingCompilerError):
+                return f"the {name!r} version did not load: {error}"
+        return None
+
     def selected(self) -> str:
         """Return the name of the implementation a call runs now.
 
@@ -1127,16 +1137,6 @@ class HostImplementations:
             self._warned_build = True
             _warn_caller(message)
         return self._default
-
-    def _find_failed_build(self) -> str | None:
-        """Describe the first C++, C or Fortran version whose build failed, None without one."""
-        from cunumpy._c_kernels import MissingCompilerError
-
-        for name in ("cpp", "c", "fortran"):
-            error = self.errors.get(name)
-            if error is not None and not isinstance(error, MissingCompilerError):
-                return f"the {name!r} version did not load: {error}"
-        return None
 
     def build(self) -> str:
         """Load the default implementation now, e.g. to compile at setup.
